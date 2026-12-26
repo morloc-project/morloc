@@ -8,7 +8,7 @@ module Spec.Dimensions
   ) where
 
 import Morloc.Frontend.Namespace
-import Test.Tasty (TestTree, testGroup)
+import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 import Text.RawString.QQ
 import qualified Data.Map.Strict as DM
@@ -1611,6 +1611,33 @@ dim7Tests =
         sq :: Vector (m * m) Int -> Vector (m - 3) Int
         v :: Vector 4 Int
         x = sq v
+        |]
+    , localOption (mkTimeout 20000000) $ accept
+        "spec-dim-7-7"
+        [r|
+        module main (feat, chain, half)
+        newtype Vector (n :: Nat) a = List a
+        conv :: Vector k Real -> Vector h Real -> Vector (h - k + 1) Real
+        pool :: Vector n Real -> Vector (n / 2) Real
+        shrink :: Vector n Real -> Vector ((n - 2) / 2 + 1) Real
+        feat :: Vector k Real -> Vector h Real -> Vector ((h - k + 1) / 2) Real
+        feat a b = pool (conv a b)
+        chain :: Vector k Real -> Vector h Real -> Vector ((h - k + 1 - 2) / 2 + 1) Real
+        chain a b = shrink (conv a b)
+        half :: n@Int -> Vector (n / 2) Real -> Int
+        half n x = 1
+        |]
+    , rejectNaming
+        "spec-dim-7-8"
+        ["fails"]
+        ["decide"]
+        [r|
+        module main (g)
+        newtype Vector (n :: Nat) a = List a
+        half :: Vector n Int -> Vector ((n - 7) / 2 + 9) Int
+        len :: Vector n Int -> Int
+        g :: Vector n Int -> Int
+        g x = len (half x)
         |]
     , testCase "spec-dim-7-1" $
         decide (DS.fromList [n]) [NatGe (NatSub (NatVar n) (NatLit 1)) (NatLit 0)]

@@ -326,3 +326,22 @@
   name a Table's column count. A size of a row written out or named by an
   alias is reduced and checked (types/vector-size-argument). Open: refuse
   (as now), or bind `Size r` from a Table argument's columns. Deferred 2026-12-06 as above.
+- [reproduced, 2026-12-26] Violates DIM-10 (a label argument that is the
+  enclosing signature's own label is known). With `f` and `g` both `Vector n
+  Real -> d@Int -> Vector (n * d + d) Real` and `f` sourced, `g a d = f a d`
+  is refused at the export of `g`: `(c + (c * a)) ~ (b + (b * a))` does not
+  hold. `(n + d) / 2` and `(n + d - 1) / d` fail alike;
+  `n + d` is accepted. The two labels seem to be joined only when solving the
+  length equation joins them [read]. Cause not found.
+- [reproduced, 2026-12-26] Violates DIM-3 and KIND-4: a length under a list
+  or optional may have no value at run time, and a condition that names it is
+  then skipped (dims.rs, `Eval::Unbound`), while the body is checked as if it
+  held (`runTimeVars` in Frontend/Typecheck.hs, `gammaRigidDomain`). With
+  `mk :: k@Int -> Vector k Int` and `g` sourced, `f :: k@Int -> [Vector n Int]
+  -> Vector (k - n) Int; f k vs = g k vs (mk k)` runs `mk (-5)` for
+  `f -- -5 '[]'`. Open: what such a condition means with no `n` (refuse the
+  input, or do not let the body assume it).
+- [reproduced, 2026-12-26] Incomplete, POLY-7: `Size` of a written-out row is
+  taken as any natural in a signature's domain though its number is known.
+  `f :: k@Int -> Vector (k - Size {a = Int, b = Int}) Int; f k = h k (mk k)`
+  is refused "at Size {a=Int, b=Int} = 0".

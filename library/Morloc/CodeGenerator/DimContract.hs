@@ -36,7 +36,8 @@ import Morloc.Data.Json (jsonArr, jsonInt, jsonObj, jsonStr)
 import qualified Morloc.Data.Text as MT
 import qualified Morloc.Monad as MM
 import qualified Morloc.TypeEval as TE
-import Morloc.Typecheck.Internal (apply, dischargeConstraints, emptyGamma, explainCondition, natPositions, rowConditions, rowOperatorScope, typeUChildren, typeUToNatExpr, unqualify)
+import Morloc.Typecheck.Internal (apply, dischargeConstraints, emptyGamma, explainCondition, natPositionsIn, rowConditions, rowOperatorScope, typeUChildren, typeUToNatExpr, unqualify)
+import qualified Morloc.Typecheck.NatDecide as ND
 import qualified Morloc.Typecheck.NatSolver as NS
 
 -- | Why no constraint can be written: a state the earlier passes rule out,
@@ -107,7 +108,7 @@ stated et = filter (\c -> case c of Constraint _ _ -> False; _ -> True) (Set.toL
 contract :: Scope -> Headers -> Text -> (TypeU, Map.Map TVar Int) -> Either Problem [Text]
 contract scope headers name (et, labels) = do
   binds <- concat <$> mapM bindsOf (indexed args)
-  either (Left . Bug) return (contractOver name t labels binds)
+  either (Left . Bug) return (contractOver scope name t labels binds)
   where
     t = snd (unqualify et)
     args = fst (uncurryU t)
@@ -125,8 +126,8 @@ contract scope headers name (et, labels) = do
         _ -> False
 
 -- | The @dims@ constraint over the bindings of a command's arguments.
-contractOver :: Text -> TypeU -> Map.Map TVar Int -> [Binding] -> Either Text [Text]
-contractOver name t labels binds
+contractOver :: Scope -> Text -> TypeU -> Map.Map TVar Int -> [Binding] -> Either Text [Text]
+contractOver scope name t labels binds
   | null conds && null eqs && null multiples && null roots && not (any shared vars) = return []
   | otherwise = do
       bindJs <- mapM bindJson binds
@@ -243,13 +244,14 @@ contractOver name t labels binds
     shared v = length [() | b <- binds, bindVar b == v] > 1
     bound e = all (`elem` allVars) (NS.freeNatVars e)
     -- Each Nat position whose variables the input binds and which is not
-    -- non-negative for every value, and each divisor in one.
+    -- non-negative for every value, after the conditions of each division
+    -- written in one.
     conds =
       List.nub
         [ e
-        | p <- natPositions t
-        , Just e0 <- [sub <$> typeUToNatExpr p]
-        , e <- e0 : divisors e0
+        | p <- natPositionsIn scope t
+        , Just e0 <- [typeUToNatExpr p]
+        , e <- map sub ([if b == NS.NatLit 0 then a else NS.NatSub a b | ND.NatGe a b <- ND.sideConditions (ND.NatGe e0 (NS.NatLit 0))] <> [e0])
         , bound e
         , not (NS.isGround e)
         , not (NS.nonNegativeEverywhere e)
@@ -259,12 +261,6 @@ contractOver name t labels binds
     -- Each solution in the input's own variables, through the solutions
     -- taken before it.
     solvedThrough = [(v, sub x) | (v, x) <- solved]
-    divisors e = case e of
-      NS.NatDiv a b -> NS.NatSub b (NS.NatLit 1) : divisors a <> divisors b
-      NS.NatAdd a b -> divisors a <> divisors b
-      NS.NatSub a b -> divisors a <> divisors b
-      NS.NatMul a b -> divisors a <> divisors b
-      _ -> []
     bindJson b = do
       j <- index (bindVar b)
       return . jsonObj $

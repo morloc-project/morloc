@@ -281,4 +281,81 @@ kindTests =
         g :: Int -> Int
         g x = x
         |]
+    , rejectNaming
+        "spec-kind-4-20"
+        ["divides", "7", "dividend", "negative"]
+        []
+        [r|
+        module main (g)
+        newtype Buffer (n :: Nat) a = List a
+        f :: Buffer ((3 - 10) / 2 + 20) Int -> Int
+        g :: Int -> Int
+        g x = x
+        |]
+    , rejectNaming
+        "spec-kind-4-21"
+        ["divides", "6", "dividend", "negative"]
+        []
+        [r|
+        module main (bad)
+        newtype Vector (n :: Nat) a = List a
+        half :: Vector n Int -> Vector ((n - 7) / 2 + 9) Int
+        src :: Vector 1 Int
+        bad = half src
+        |]
+    , rejectNaming
+        "spec-kind-4-23"
+        ["divides", "1", "dividend", "negative"]
+        []
+        [r|
+        module main (g)
+        newtype Vector (n :: Nat) a = List a
+        type Down (n :: Nat) = Vector ((n - 5) / 2) Int
+        f :: Down 4 -> Int
+        g :: Int -> Int
+        g x = x
+        |]
+    , reject
+        "spec-kind-4-24"
+        [r|
+        module main (g)
+        newtype Vector (n :: Nat) a = List a
+        type Down (n :: Nat) = Vector (n - 5) Int
+        f :: Down 4 -> Int
+        g :: Int -> Int
+        g x = x
+        |]
+    , accept
+        "spec-kind-4-25"
+        [r|
+        module main (g, h)
+        newtype Vector (n :: Nat) a = List a
+        type Down (n :: Nat) = Vector ((n - 5) / 2) Int
+        f :: Down 5 -> Int
+        down :: Vector n Int -> Down n
+        five :: Vector 5 Int
+        g :: Vector n Int -> Down n
+        g x = down x
+        h = f (down five)
+        |]
+    , reject
+        "spec-kind-4-26"
+        [r|
+        module main (g)
+        newtype Vector (n :: Nat) a = List a
+        type Down (n :: Nat) = Vector ((n - 5) / 2) Int
+        down :: Vector n Int -> Down n
+        len :: Vector n Int -> Int
+        g :: Vector n Int -> Int
+        g x = len (down x)
+        |]
+    , accept
+        "spec-kind-4-22"
+        [r|
+        module main (ok)
+        newtype Vector (n :: Nat) a = List a
+        half :: Vector n Int -> Vector ((n - 7) / 2 + 9) Int
+        src :: Vector 7 Int
+        ok = half src
+        |]
     ]

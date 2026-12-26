@@ -1,0 +1,30 @@
+-- DIM-3, KIND-4: the conditions of a division in a dimension, a dividend
+-- that is not negative and a positive divisor, are checked on a command's
+-- input before its body runs.
+module main (feat, back, half, bins, tail, down)
+
+import root-py
+import vector-py
+
+source Py from "src.py" ("feat", "back", "half", "bins", "half" as down)
+
+--' Pooled convolution
+feat :: Vector k Int -> Vector h Int -> Vector ((h - k + 1) / 2) Int
+
+--' A quotient that stays natural below zero
+back :: Vector n Int -> Vector ((n - 7) / 2 + 9) Int
+
+--' Half of a count
+half :: n@Int -> Vector (n / 2) Int
+
+--' Split into bins
+bins :: d@Int -> Vector n Int -> Vector ((n + d - 1) / d) Int
+
+type Down (n :: Nat) = Vector ((n - 5) / 2) Int
+
+--' A dimension written in an alias
+down :: n@Int -> Down n
+
+--' A command with a body
+tail :: Vector k Int -> Vector h Int -> Vector ((h - k + 1) / 2) Int
+tail a b = feat a b

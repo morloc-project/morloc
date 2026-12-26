@@ -21,7 +21,7 @@ solved; one on a rigid variable (POLY-7) is decided by DIM-7.
 
 ### DIM-3 A dimension the compiler cannot see is checked at run time
 Intent: ruled 2026-10-30
-Tests: spec-dim-3-1, spec-dim-3-2, spec-dim-3-3, spec-dim-3-4, spec-dim-3-5, spec-dim-3-6, spec-dim-3-7
+Tests: spec-dim-3-1, spec-dim-3-2, spec-dim-3-3, spec-dim-3-4, spec-dim-3-5, spec-dim-3-6, spec-dim-3-7, spec-dim-3-8
 Code: deviates (issues/kinds-dimensions.md)
 
 Where a value whose length the compiler cannot see flows into a slot whose
@@ -70,7 +70,7 @@ A variable a run-time value gives is not free: DIM-10.
 
 ### DIM-7 One procedure decides Nat equations
 Intent: ruled 2026-10-30
-Tests: spec-dim-7-1, spec-dim-7-2, spec-dim-7-3, spec-dim-7-4, spec-dim-7-5, spec-dim-7-6
+Tests: spec-dim-7-1, spec-dim-7-2, spec-dim-7-3, spec-dim-7-4, spec-dim-7-5, spec-dim-7-6, spec-dim-7-7, spec-dim-7-8
 Code: deviates (issues/kinds-dimensions.md)
 
 Every Nat equation and every non-negativity condition (KIND-4) is decided
@@ -80,7 +80,9 @@ difference of two naturals. A condition holds when, for every value of its rigid
 (POLY-7) that satisfies the assumptions (a signature's domain, KIND-4), some
 value of its inferred variables satisfies it (DIM-6); with no inferred
 variables this is validity, with no rigid ones satisfiability. A division
-adds the condition that its divisor is positive. The procedure answers
+adds the conditions that its dividend is not negative and its divisor is
+positive (KIND-4), each decided beside the condition it is in; every other
+proof takes the quotient as a natural. The procedure answers
 holds, refuted (with a value of the rigid variables, inside the
 assumptions, that has no solution), or unknown. An inferred variable that an equation defines over the others, as
 written (`v = e`) or by its normal form, is eliminated first; the conditions left are split into groups that share no
@@ -90,8 +92,7 @@ variables without division (a linear inequality by its coefficients, an
 equation by polynomial identity with `*`, up to a bound on its degree and
 variable count); and when it is one linear equation or inequality over
 inferred variables without division. A condition also holds when it is an
-assumption, when it is a quotient's non-negativity and its dividend's
-holds, when it exceeds a small multiple of one assumption, or the sum of
+assumption, when it exceeds a small multiple of one assumption, or the sum of
 two, by a polynomial with non-negative coefficients, or when it is proven
 by cases on small values of a variable and the rest shifted past them. A
 group over a single variable is decided exactly: linear conditions by the

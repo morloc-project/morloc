@@ -148,18 +148,49 @@ examples =
           Just n -> assertBool (show env) (n >= 0 && all (\m -> m * m /= n) [0 .. n])
           Nothing -> assertFailure ("the counterexample names no n: " <> show env)
         d -> assertFailure (show d)
+  , testGroup "quotients" quotients
   , testCase "a rigid variable is not at least a larger one" $
       assertBool "" (isRefuted (decide (rigid ["a", "b"]) [NatGe (v "a") (v "b")]))
   ]
 
+quotients :: [TestTree]
+quotients =
+  map (localOption (mkTimeout 2000000))
+    [ testCase "an assumed quotient holds, and so does its dividend" $ do
+        holds ["h", "k"] [natural (half (NatAdd (NatSub (v "h") (v "k")) (lit 1)))]
+          [natural (half (NatAdd (NatSub (v "h") (v "k")) (lit 1))), natural (NatAdd (NatSub (v "h") (v "k")) (lit 1))]
+    , testCase "an assumed quotient of an Int holds" $
+        holds ["i"] [natural (half (IntVar (tv "i")))] [natural (half (IntVar (tv "i")))]
+    , testCase "a quotient of an Int needs it non-negative" $
+        assertBool "" (isRefuted (decide (rigid ["i"]) [natural (NatAdd (half (IntVar (tv "i"))) (lit 9))]))
+    , testCase "two spellings of a quotient are one" $
+        holds ["h", "k"] [natural (NatSub (half (NatAdd (v "h") (v "k"))) (lit 3))]
+          [natural (NatSub (half (NatAdd (v "k") (v "h"))) (lit 3))]
+    , testCase "a cancelled quotient still needs its dividend" $
+        let q = half (NatSub (v "n") (lit 7))
+         in assertBool "" (isRefuted (decide (rigid ["n"]) [natural (NatSub q q)]))
+    , testCase "a nest of assumed quotients is decided" $
+        let nest = foldr (\k e -> half (NatSub e (v k))) (v "n") (map (: []) ['a' .. 'l'])
+         in holds ("n" : map (: []) ['a' .. 'l']) [natural nest] [natural nest]
+    ]
+  where
+    half e = NatDiv e (lit 2)
+    natural e = NatGe e (lit 0)
+    holds rs asm cs = case decideAssuming (rigid rs) asm cs of
+      Holds _ -> return ()
+      d -> assertFailure (show d)
+
 properties :: [TestTree]
-properties =
+properties = map (localOption (mkTimeout 60000000))
   [ testProperty "a condition without variables is decided by evaluation" prop_ground
   , testProperty "a ring identity holds over rigid variables" prop_identity
   , testProperty "a holds verdict is satisfied through its witness" prop_holds_sound
   , testProperty "a refutation has no solution at its counterexample" prop_refuted_sound
   , testProperty "under assumptions, a holds verdict is satisfied inside them" prop_assuming_holds_sound
   , testProperty "under assumptions, a refutation lies inside them" prop_assuming_refuted_sound
+  , testProperty "every assumption holds" prop_assumption_holds
+  , testProperty "under assumptions over Int variables, a holds verdict is satisfied" prop_int_assuming_holds_sound
+  , testProperty "under assumptions over Int variables, a refutation lies inside them" prop_int_assuming_refuted_sound
   , testProperty "with Int variables, a holds verdict is satisfied" prop_int_holds_sound
   , testProperty "with Int variables, a refutation has no solution" prop_int_refuted_sound
   ]
@@ -292,19 +323,63 @@ prop_refuted_sound =
 -- | Assumptions over the rigid variables: inequalities whose sides may
 -- subtract, as a signature's Nat positions do.
 genAssumptions :: [TVar] -> Gen [Condition]
-genAssumptions rs
+genAssumptions = genAssumptionsOver NatVar
+
+genAssumptionsOver :: (TVar -> NatExpr) -> [TVar] -> Gen [Condition]
+genAssumptionsOver asVar rs
   | null rs = return []
   | otherwise = resize 2 (listOf (NatGe <$> resize 4 (sized rigidExpr) <*> pure (lit 0)))
   where
     rigidExpr n
-      | n <= 0 = oneof [lit <$> choose (0, 4), NatVar <$> elements rs]
+      | n <= 0 = oneof [lit <$> choose (0, 4), asVar <$> elements rs]
       | otherwise =
           frequency
-            [ (2, oneof [lit <$> choose (0, 4), NatVar <$> elements rs])
+            [ (2, oneof [lit <$> choose (0, 4), asVar <$> elements rs])
             , (2, NatAdd <$> rigidExpr (n `div` 2) <*> rigidExpr (n `div` 2))
             , (2, NatSub <$> rigidExpr (n `div` 2) <*> rigidExpr (n `div` 2))
             , (1, NatMul <$> rigidExpr (n `div` 2) <*> rigidExpr (n `div` 2))
+            , (2, NatDiv <$> rigidExpr (n `div` 2) <*> rigidExpr (n `div` 2))
             ]
+
+-- | A variable as the kind its name has in 'genIntExpr'.
+intOrNat :: TVar -> NatExpr
+intOrNat x = if x `elem` [tv "i", tv "j"] then IntVar x else NatVar x
+
+prop_assumption_holds :: Property
+prop_assumption_holds =
+  forAll genIntRigid $ \rs ->
+    forAll (genAssumptionsOver intOrNat (Set.toList rs)) $ \asm ->
+      conjoin [counterexample (show d) (isHolds d) | a <- asm, let d = decideAssuming rs asm [a]]
+
+prop_int_assuming_holds_sound :: Property
+prop_int_assuming_holds_sound =
+  forAll genIntRigid $ \rs ->
+    forAll (genAssumptionsOver intOrNat (Set.toList rs)) $ \asm ->
+      forAll (listOf1 (genCondition ((,) <$> resize 4 (sized genIntExpr) <*> resize 4 (sized genIntExpr)))) $ \cs ->
+        case decideAssuming rs asm cs of
+          Holds witness ->
+            let inferred = Set.toList (condVars cs `Set.difference` rs)
+             in if length inferred > 2 then property True else conjoin
+                  [ counterexample (show env) (any (\inf -> all (holdsAtEnv inf) cs) (intCompletions env witness inferred))
+                  | env <- intSamples (Set.toList rs)
+                  , all (holdsAtEnv env) asm
+                  ]
+          _ -> property True
+
+prop_int_assuming_refuted_sound :: Property
+prop_int_assuming_refuted_sound =
+  forAll genIntRigid $ \rs ->
+    forAll (genAssumptionsOver intOrNat (Set.toList rs)) $ \asm ->
+      forAll (listOf1 (genCondition ((,) <$> resize 4 (sized genIntExpr) <*> resize 4 (sized genIntExpr)))) $ \cs ->
+        case decideAssuming rs asm cs of
+          Refuted env ->
+            let inferred = Set.toList (condVars cs `Set.difference` Map.keysSet env)
+                relevant = [a | a <- asm, condVars [a] `Set.isSubsetOf` Map.keysSet env]
+             in if length inferred > 2 then property True else counterexample (show env)
+                  ( all (holdsAtEnv env) relevant
+                      && not (any (\inf -> all (holdsAtEnv inf) cs) (intCompletions env Map.empty inferred))
+                  )
+          _ -> property True
 
 prop_assuming_holds_sound :: Property
 prop_assuming_holds_sound =

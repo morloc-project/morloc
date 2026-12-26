@@ -1,0 +1,13 @@
+[0,0]
+[]
+Error: dimension mismatch in 'feat': h - k + 1 >= 0 does not hold, with k = 3 (the length of argument #0), h = 1 (the length of argument #1)
+[]
+Error: dimension mismatch in 'tail': h - k + 1 >= 0 does not hold, with k = 3 (the length of argument #0), h = 1 (the length of argument #1)
+[0,0,0,0,0,0,0,0,0]
+Error: dimension mismatch in 'back': n - 7 >= 0 does not hold, with n = 6 (the length of argument #0)
+[0,0]
+Error: dimension mismatch in 'half': n >= 0 does not hold, with n = -1 (the value of argument #0)
+[0,0]
+Error: dimension mismatch in 'bins': d - 1 >= 0 does not hold, with d = 0 (the value of argument #0)
+[0,0]
+Error: dimension mismatch in 'down': n - 5 >= 0 does not hold, with n = 4 (the value of argument #0)

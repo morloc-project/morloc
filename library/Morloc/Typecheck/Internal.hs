@@ -105,7 +105,9 @@ module Morloc.Typecheck.Internal
   , fixedSlot
   , typeUToNatExpr
   , natExprToTypeU
-  , natPositions
+  , natPositionsIn
+  , undefinedDivisions
+  , undefinedDivision
   , natPositionExpr
   , opaqueNats
   , opaqueSizes
@@ -148,6 +150,7 @@ module Morloc.Typecheck.Internal
 
 import Morloc.Data.Zip (indexed, zipExact, zipPrefix, zipSame)
 import Data.Graph (flattenSCC, stronglyConnComp)
+import Control.Monad.State.Strict (State, evalState, get, put)
 import qualified Data.List
 import Data.Functor.Const (Const (..))
 import Data.Functor.Identity (Identity (..))
@@ -981,6 +984,35 @@ natPositions t = case t of
   IntVarU _ -> [t]
   _ -> concatMap natPositions (typeUChildren t)
 
+-- | The Nat positions of a type and of the types its transparent aliases
+-- name. An alias is read once per distinct application, with a compound
+-- type argument left out of its body (it is read on its own), so the cost
+-- follows the type as written and not its expansion.
+natPositionsIn :: Scope -> TypeU -> [TypeU]
+natPositionsIn scope t0 = evalState (go Set.empty t0) Set.empty
+  where
+    go :: Set.Set TVar -> TypeU -> State (Set.Set TypeU) [TypeU]
+    go open t = (natPositions t <>) . concat <$> mapM (body open) (Data.List.nub (aliasesIn t))
+    aliasesIn t = [(v, outline t') | t' <- universe t, Just v <- [TE.headName t'], Map.member v scope]
+    universe t = t : concatMap universe (typeUChildren t)
+    outline t = case t of
+      AppU h ts -> AppU h (map standIn ts)
+      _ -> t
+    standIn x = case x of
+      VarU _ -> x
+      ExistU _ _ _ -> x
+      _ | maybe True (== KindType) (kindOfU x) -> VarU BT.int
+        | otherwise -> x
+    body open (v, t)
+      | Set.member v open = return []
+      | otherwise = do
+          seen <- get
+          if Set.member t seen
+            then return []
+            else do
+              put (Set.insert t seen)
+              maybe (return []) (go (Set.insert v open)) (TE.expandHeadOnly scope t)
+
 -- | A Nat position as an expression for its KIND-4 check: like
 -- 'typeUToNatExpr', but a size (@Size r@), which has no arithmetic form, is
 -- an opaque natural named for it, so that the position is still checked.
@@ -992,6 +1024,24 @@ natPositionExpr t = case t of
   NatSubU a b -> NS.NatSub <$> natPositionExpr a <*> natPositionExpr b
   NatDivU a b -> NS.NatDiv <$> natPositionExpr a <*> natPositionExpr b
   _ -> typeUToNatExpr t
+
+-- | The divisions in a type's Nat positions with a negative dividend or a
+-- divisor that is not positive, each with that number (KIND-4).
+undefinedDivisions :: Scope -> TypeU -> [(TypeU, Either Integer Integer)]
+undefinedDivisions scope t =
+  [ (d, bad)
+  | p <- natPositionsIn scope t
+  , d@(NatDivU a b) <- universe p
+  , bad <- [Left k | Just k <- [value a], k < 0] <> [Right k | Just k <- [value b], k <= 0]
+  ]
+  where
+    universe x = x : concatMap universe (typeUChildren x)
+    value x = typeUToNatExpr x >>= NS.evalNat Map.empty
+
+undefinedDivision :: (TypeU, Either Integer Integer) -> MDoc
+undefinedDivision (d, bad) = case bad of
+  Left k -> "A Nat here divides" <+> pretty k <> ", but a dividend in a Nat is never negative"
+  Right _ -> "The Nat" <+> squotes (pretty d) <+> "divides by a number that is not positive"
 
 -- | The opaque naturals of an expression from 'natPositionExpr'. They stand
 -- for any value, so a check holds them rigid.

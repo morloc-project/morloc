@@ -41,7 +41,7 @@ import Morloc.Frontend.Rename (renameLocals)
 import Morloc.Frontend.TerminalActions (synthesizeTerminalActions)
 import Morloc.Frontend.TypeNames (isReservedTypeName, resolveTypeNames)
 import Morloc.Frontend.Composition (expandInclusions, includedHead)
-import Morloc.Typecheck.Internal (expandStructuralAliases, expandTransparentAliases, isSubtypeOf2, mapTypeUChildren, unlabelU, headerLabels, structuralAliasHead, structuralAliasesIn, traverseTypeUChildren, typeUChildren, typeUToNatExpr, natPositions, natPositionExpr, rowConditions, rowOperatorScope)
+import Morloc.Typecheck.Internal (expandStructuralAliases, expandTransparentAliases, isSubtypeOf2, mapTypeUChildren, unlabelU, headerLabels, structuralAliasHead, structuralAliasesIn, traverseTypeUChildren, typeUChildren, natPositionsIn, natPositionExpr, undefinedDivision, undefinedDivisions, rowConditions, rowOperatorScope)
 import qualified Morloc.Typecheck.NatDecide as ND
 import qualified Morloc.Typecheck.NatSolver as NS
 
@@ -3084,11 +3084,9 @@ checkTypeApplications dag scope = do
     ((i, e, n) : _) ->
       MM.throwSourcedError i $
         "The Nat" <+> squotes (pretty e) <+> "reduces to" <+> pretty n <> ", but a Nat is never negative"
-  case [(i, e) | (_, (m, _)) <- Map.toList dag, (i, t) <- writtenTypes m, e <- badDivisors t] of
+  case [(i, e) | (_, (m, _)) <- Map.toList dag, (i, t) <- writtenTypes m, e <- undefinedDivisions scope t] of
     [] -> return ()
-    ((i, e) : _) ->
-      MM.throwSourcedError i $
-        "The Nat" <+> squotes (pretty e) <+> "divides by a number that is not positive"
+    ((i, e) : _) -> MM.throwSourcedError i (undefinedDivision e)
   case [(i, slots) | (_, (m, _)) <- Map.toList dag, (i, t) <- writtenTypes m, slots <- emptyDomain t] of
     [] -> return ()
     ((i, slots) : _) ->
@@ -3212,24 +3210,16 @@ checkTypeApplications dag scope = do
     -- parts may be negative (KIND-3).
     negativeNats t =
       [ (slot, n)
-      | slot <- natPositions t
+      | slot <- natPositionsIn scope t
       , Just e <- [natPositionExpr slot]
       , Just n <- [NS.evalNat Map.empty e]
       , n < 0
       ]
-    badDivisors t =
-      [ d
-      | d@(OpU OpNatDiv [_, b]) <- concatMap universe (natPositions t)
-      , Just e <- [typeUToNatExpr b]
-      , Just k <- [NS.evalNat Map.empty e]
-      , k <= 0
-      ]
-    universe t = t : concatMap universe (typeUChildren t)
     -- A signature is rejected only when no value of its Nat variables
     -- makes every Nat position defined and non-negative; each use is
     -- checked against the values it gives them (KIND-4).
     emptyDomain t =
-      let slots = [(slot, e) | slot <- natPositions t, Just e <- [natPositionExpr slot], not (NS.isGround e)]
+      let slots = [(slot, e) | slot <- natPositionsIn scope t, Just e <- [natPositionExpr slot], not (NS.isGround e)]
        in case ND.decide Set.empty [ND.NatGe e (NS.NatLit 0) | (_, e) <- slots] of
             ND.Refuted _ -> [map fst slots]
             _ -> []

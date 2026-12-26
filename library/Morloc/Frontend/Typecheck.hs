@@ -312,7 +312,7 @@ finishRoot g1raw rootT e1 = run
               ]
               <> [ (j, ND.NatGe e (NS.NatLit 0), prettyTypeU pos <+> ">= 0")
                  | AnnoS (Idx j t) _ _ <- annoNodes e3
-                 , pos <- natPositions (apply g3 t)
+                 , pos <- natPositionsIn scope (apply g3 t)
                  , Just e <- [natPositionExpr pos]
                  , not (NS.isGround e)
                  ]
@@ -335,7 +335,7 @@ finishRoot g1raw rootT e1 = run
           runTime = Set.union (gammaObserved g3) (runTimeVars inputs)
           entryDomain =
             [ ND.NatGe e (NS.NatLit 0)
-            | pos <- natPositions rootType
+            | pos <- natPositionsIn scope rootType
             , Just e <- [natPositionExpr pos]
             , all (`Set.member` given) (NS.freeNatVars e)
             ]
@@ -440,22 +440,13 @@ checkConditions g definition = do
 -- Errors visible only once every kind variable is solved: a part of a
 -- Nat may be negative (KIND-3), so a whole one can come out negative.
 checkFinalType :: Indexed TypeU -> MorlocMonad (Indexed TypeU)
-checkFinalType ix@(Idx i t) = case undefinedNats t of
-  (e : _) ->
-    MM.throwSourcedError i $
-      "The Nat" <+> squotes (prettyTypeU e) <+> "divides by a number that is not positive"
-  [] -> checkFinalType' ix
--- A divisor that reduces to a number that is not positive.
-undefinedNats t =
-  [ d
-  | p <- natPositions t
-  , d@(NatDivU _ b) <- universeU p
-  , Just e <- [typeUToNatExpr b]
-  , Just k <- [NS.evalNat Map.empty e]
-  , k <= 0
-  ]
-checkFinalType' :: Indexed TypeU -> MorlocMonad (Indexed TypeU)
-checkFinalType' ix@(Idx i t) = case negativeNats t of
+checkFinalType ix@(Idx i t) = do
+  scope <- MM.getGeneralScope
+  case undefinedDivisions scope t of
+    (e : _) -> MM.throwSourcedError i (undefinedDivision e)
+    [] -> checkFinalType' scope ix
+checkFinalType' :: Scope -> Indexed TypeU -> MorlocMonad (Indexed TypeU)
+checkFinalType' scope ix@(Idx i t) = case concatMap negativeNats (t : natPositionsIn scope t) of
   (n : _) ->
     MM.throwSourcedError i $
       "A dimension may not be negative, but this one is " <> pretty n <> "."
@@ -1623,6 +1614,7 @@ synthE si g0 (VarS v (MonomorphicExpr (Just t0) []))
 -- A signature's variables are its own, quantified over it alone, even where
 -- an enclosing signature writes the same name (POLY-4).
 synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
+  scope <- MM.getGeneralScope
   -- The type and its constraints are renamed together. The outermost VarS
   -- is the definition being checked: its constraints become the body's
   -- assumptions. It is the only VarS that finds gammaAssumedConstraints
@@ -1684,7 +1676,7 @@ synthE vi g0 (VarS v (MonomorphicExpr (Just t0) xs0)) = do
         | contract = g1Base
             { gammaRigidNats = Set.union (gammaRigidNats g1) (Set.fromList sigNats)
             , gammaRigidSlots = Set.union (gammaRigidSlots g1) (rigidSlotVars t1)
-            , gammaRigidDomain = gammaRigidDomain g1 <> [(vi, p) | p <- natPositions t1 <> unsignedLabels]
+            , gammaRigidDomain = gammaRigidDomain g1 <> [(vi, p) | p <- natPositionsIn scope t1 <> unsignedLabels]
             , gammaLabelVars = Map.union labelVars (gammaLabelVars g1)
             , gammaRecursive = Map.insert v t0' (gammaRecursive g1)
             }
@@ -4415,7 +4407,7 @@ checkSigned e0@(AnnoS i _ _) = do
                   <> "; declare those effects in the signature instead")
         [(v, row) | (v, row) <- Map.toList (gammaEffSubs g1), Set.member v rigid]
       checkConditions g1 (case e0 of AnnoS _ _ (VarS v _) -> Just v; _ -> Nothing)
-      checkRigidNats i g1 [(j, t) | AnnoS (Idx j t) _ _ <- annoNodes e1]
+      checkRigidNats scope i g1 [(j, t) | AnnoS (Idx j t) _ _ <- annoNodes e1]
       checkShapes g1 e1
       env <- MM.gets stateInstances
       let fixed = Set.unions [rigid, gammaRigidNats g1, gammaRigidSlots g1]
@@ -4789,8 +4781,8 @@ shareWhereLengths g root = do
 -- deferred, and the non-negativity of every Nat position in the body's
 -- types, that reach one of those variables are decided with them rigid
 -- (DIM-7).
-checkRigidNats :: Int -> Gamma -> [(Int, TypeU)] -> MorlocMonad ()
-checkRigidNats i g bodyTypes
+checkRigidNats :: Scope -> Int -> Gamma -> [(Int, TypeU)] -> MorlocMonad ()
+checkRigidNats scope i g bodyTypes
   | Set.null rigidAll = return ()
   | (j : _) <- [j | (j, ps) <- bySignature, ND.Refuted _ <- [ND.decide Set.empty (nonNegative ps)]] =
       MM.throwSourcedError j
@@ -4818,18 +4810,23 @@ checkRigidNats i g bodyTypes
                 else
                   "It fails at" <+> hsep (punctuate "," [natName v <+> "=" <+> pretty n | (v, n) <- Map.toList env])
                     <> ", where these conditions have no solution:"
-            , vsep ["  " <> prettyCond c | c <- conds]
+            , vsep ["  " <> prettyCond c | c <- withDivisions conds]
             ]
         ND.Unknown ->
           MM.throwSourcedError (firstTagged conds) $ vsep
             [ "The compiler cannot decide whether these conditions hold for every value"
                 <+> "of the Nat and Int variables of the signature (POLY-7, DIM-7):"
-            , vsep ["  " <> prettyCond c | c <- conds]
+            , vsep ["  " <> prettyCond c | c <- withDivisions conds]
             ]
   where
     rigid = gammaRigidNats g
+    -- The conditions with those of their divisions that do not always hold.
+    withDivisions cs = List.nub (cs <> [s | s <- concatMap ND.sideConditions cs, not (always s)])
+    always s = case ND.decide (ND.condVars [s]) [s] of
+      ND.Holds _ -> True
+      _ -> False
     -- A size over the signature's own rows stands for every value too.
-    sizes = opaqueSizes (map (apply g . snd) bodyTypes <> map snd (gammaRigidDomain g) <> map (apply g) (Map.elems (gammaKindSubs g)))
+    sizes = opaqueSizes (concatMap (\(_, t) -> let t' = apply g t in t' : natPositionsIn scope t') bodyTypes <> map snd (gammaRigidDomain g) <> map (apply g) (Map.elems (gammaKindSubs g)))
     rigidSizes = Set.fromList
       [ name
       | (name, SizeU r) <- Map.toList sizes
@@ -4856,7 +4853,7 @@ checkRigidNats i g bodyTypes
       , Just b <- [natPositionExpr (apply g t2)]
       ]
     deferred = map snd deferredAt
-    located = [(j, c) | (j, t) <- bodyTypes, c <- nonNegative (natPositions (apply g t))]
+    located = [(j, c) | (j, t) <- bodyTypes, c <- nonNegative (natPositionsIn scope (apply g t))]
     positions = map snd located
     tagged = deferredAt <> located
     reaching = ND.reaching rigidAll (Set.toList (Set.fromList (filter (not . trivial) (solved <> deferred <> positions))))

@@ -538,14 +538,15 @@ mod tests {
     }
 
     #[test]
-    fn a_condition_divides_toward_zero() {
-        // (w - 7) / 2 >= 0 holds at w = 6, since -1 / 2 is 0 toward zero.
-        let d = dims(r#"{"vars":["w"],"bind":[{"var":0,"arg":0,"path":[],"of":"value"}],"conds":[{"expr":["v0","7","-","2","/"],"text":"t"}]}"#);
+    fn a_negative_dividend_is_refused_by_its_condition() {
+        // (w - 7) / 2 is written with the condition w - 7 >= 0 before it:
+        // -1 / 2 is 0 toward zero, which its own condition allows.
+        let d = dims(r#"{"vars":["w"],"bind":[{"var":0,"arg":0,"path":[],"of":"value"}],"conds":[{"expr":["v0","7","-"],"text":"d"},{"expr":["v0","7","-","2","/"],"text":"q"}]}"#);
         let s = parse_schema("i8").unwrap();
-        let w: i64 = 6;
+        let w: i64 = 7;
         assert!(run(&d, &[(&w as *const i64 as *const u8, &s)]).is_ok());
-        let w: i64 = 4;
-        assert!(run(&d, &[(&w as *const i64 as *const u8, &s)]).unwrap_err().contains("t >= 0 does not hold"));
+        let w: i64 = 6;
+        assert!(run(&d, &[(&w as *const i64 as *const u8, &s)]).unwrap_err().contains("d >= 0 does not hold"));
     }
 
     #[test]

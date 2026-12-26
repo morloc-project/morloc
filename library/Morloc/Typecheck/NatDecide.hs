@@ -12,8 +12,9 @@ variable integer ones; each Int variable is decided as the difference of two
 natural ones. 'decideAssuming' quantifies the
 rigid variables only over the values that satisfy its assumptions. The
 arithmetic is integer arithmetic (KIND-3): a difference may be negative, and
-a division truncates toward zero and is defined only for a positive divisor,
-which adds that side condition.
+a division is defined only for a non-negative dividend and a positive
+divisor, which adds those side conditions. They are decided beside the
+condition itself, so every other proof takes a quotient as a natural.
 
 Inferred variables are first eliminated where an equation defines one as a
 polynomial over the rest. The conditions left are split into groups that
@@ -44,7 +45,6 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe, mapMaybe)
 import qualified Data.Set as Set
-import qualified Data.Text as T
 import Data.Set (Set)
 import Morloc.Namespace.Prim (TVar (..))
 import Morloc.Typecheck.NatSolver
@@ -155,52 +155,21 @@ reaching vs cs =
   let (near, far) = partition (\c -> not (Set.disjoint vs (condVars [c]))) cs
    in if null near then [] else near <> reaching (Set.union vs (condVars near)) far
 
--- | A condition that follows from the assumptions: its normal form is
--- 'proven' or is an assumption's; it is a quotient's non-negativity that
--- follows from its dividend's (a quotient truncates toward zero, and its
--- divisor is positive by its side condition); or it is an inequality whose
--- normal form exceeds a small multiple of one assumption, or the sum of
--- two, by a polynomial with non-negative coefficients.
+-- | A condition that follows from the assumptions: it is 'proven', its
+-- normal form is an assumption's, or it is an inequality whose normal form
+-- exceeds a small multiple of one assumption, or the sum of two, by a
+-- polynomial that is non-negative.
 discharged :: [Condition] -> Condition -> Bool
-discharged asm0 c0 = proven c || any (sameAs c) asm || ineq
+discharged asm c = proven c || case c of
+  NatEq _ _ -> or [s == d || s == scale (-1) d | a@(NatEq _ _) <- asm, let s = condSOP a]
+  NatGe _ _ -> d `elem` lower || any (nonNegativeByCases 2 . normalize . NatSub (sopToNatExpr d)) combos
   where
-    c = abstractQuotients asm0 c0
-    asm = map (abstractQuotients asm0) asm0
-    sameAs (NatGe _ _) a@(NatGe _ _) = condSOP a == d
-    sameAs (NatEq _ _) a@(NatEq _ _) = condSOP a == d || condSOP a == negateSOP' d
-    sameAs _ _ = False
-    negateSOP' (NatSOP ps) = NatSOP [p {npCoeff = negate (npCoeff p)} | p <- ps]
-    ineq = case c of
-      NatGe _ _ ->
-        not (hasOpaqueDivision d)
-          && any (\a -> nonNegative (subtractSOP d a)) combos
-      NatEq _ _ -> False
     d = condSOP c
     lower = [condSOP a | a@(NatGe _ _) <- asm]
     combos =
-      [scaleSOP k a | a <- lower, k <- [1, 2, 3]]
-        <> [addSOPs a b | a : later <- tails lower, b <- later]
-    nonNegative x = not (hasOpaqueDivision x) && nonNegativeByCases 2 x
-    scaleSOP k (NatSOP ps) = NatSOP [p {npCoeff = k * npCoeff p} | p <- ps]
-    addSOPs (NatSOP a) (NatSOP b) = normalize (NatAdd (sopToNatExpr (NatSOP a)) (sopToNatExpr (NatSOP b)))
-    subtractSOP x y = normalize (NatSub (sopToNatExpr x) (sopToNatExpr y))
-
--- | Each quotient whose dividend is non-negative under the assumptions
--- becomes a variable named for it: it is then a natural, since the quotient
--- truncates toward zero and its divisor is positive by its side condition.
-abstractQuotients :: [Condition] -> Condition -> Condition
-abstractQuotients asm c = case c of
-  NatEq a b -> NatEq (go a) (go b)
-  NatGe a b -> NatGe (go a) (go b)
-  where
-    go e = case e of
-      NatAdd x y -> NatAdd (go x) (go y)
-      NatSub x y -> NatSub (go x) (go y)
-      NatMul x y -> NatMul (go x) (go y)
-      NatDiv x y
-        | discharged asm (NatGe x (NatLit 0)) -> NatVar (TV (T.pack ("(" <> show (go x, go y) <> ")")))
-        | otherwise -> NatDiv (go x) (go y)
-      _ -> e
+      [sopToNatExpr (scale k a) | a <- lower, k <- [1, 2, 3]]
+        <> [NatAdd (sopToNatExpr a) (sopToNatExpr b) | a : later <- tails lower, b <- later]
+    scale k (NatSOP ps) = NatSOP [p {npCoeff = k * npCoeff p} | p <- ps]
 
 -- | Conditions grouped so that no two groups share a variable, with the
 -- assumptions joining the groups whose variables they connect; each group
@@ -251,7 +220,7 @@ exprSides e = case e of
   NatAdd a b -> exprSides a <> exprSides b
   NatMul a b -> exprSides a <> exprSides b
   NatSub a b -> exprSides a <> exprSides b
-  NatDiv a b -> NatGe b (NatLit 1) : exprSides a <> exprSides b
+  NatDiv a b -> NatGe a (NatLit 0) : NatGe b (NatLit 1) : exprSides a <> exprSides b
 
 condVars :: [Condition] -> Set TVar
 condVars = Set.unions . map vars
@@ -317,11 +286,12 @@ definition rigid a b
 
 -- | A condition proven for every value of its variables by its normal form:
 -- an equation whose sides normalize alike, or an inequality whose normal
--- form is non-negative by 'nonNegativeByCases'.
+-- form is non-negative by 'nonNegativeByCases'. A quotient is a variable of
+-- the normal form, and a natural by its side conditions.
 proven :: Condition -> Bool
 proven c = case c of
-  NatEq _ _ -> not (hasOpaqueDivision d) && null (unNatSOP d)
-  NatGe _ _ -> not (hasOpaqueDivision d) && nonNegativeByCases 2 d
+  NatEq _ _ -> null (unNatSOP d)
+  NatGe _ _ -> nonNegativeByCases 2 d
   where
     d = condSOP c
 

@@ -163,7 +163,12 @@ divSOP (NatSOP ps1) (NatSOP ps2)
   | otherwise = NatSOP [NatProduct 1 (Map.singleton (divVar ps1 ps2) 1)]
 
 divVar :: [NatProduct] -> [NatProduct] -> TVar
-divVar ps1 ps2 = TV (T.pack (divPrefix <> show (ps1, ps2)))
+divVar ps1 ps2 = TV (T.pack divPrefix <> operand ps1 <> "/" <> operand ps2)
+  where
+    operand ps = "(" <> T.intercalate "+" (map term ps) <> ")"
+    term (NatProduct c vs) = T.concat (T.pack (show c) : map power (Map.toList vs))
+    -- A name's length is written before it, so no two operands read alike.
+    power (TV v, k) = T.concat ["*", T.pack (show (T.length v)), ":", v, "^", T.pack (show k)]
 
 divPrefix :: String
 divPrefix = "__div__"
@@ -348,8 +353,8 @@ extractLinearVar fixed prods =
        ((v, c, s) : _) -> Just (v, c, s)
        [] -> Nothing
 
--- | Evaluate in the integers, with division truncating toward zero (KIND-3);
--- Nothing when a variable is unassigned or a divisor is not positive.
+-- | Evaluate in the integers (KIND-3); Nothing when a variable is
+-- unassigned, a dividend is negative or a divisor is not positive.
 evalNat :: Map TVar Integer -> NatExpr -> Maybe Integer
 evalNat env e = case e of
   NatLit n -> Just n
@@ -361,7 +366,7 @@ evalNat env e = case e of
   NatDiv a b -> do
     x <- evalNat env a
     y <- evalNat env b
-    if y > 0 then Just (x `quot` y) else Nothing
+    if x >= 0 && y > 0 then Just (x `quot` y) else Nothing
 
 -- | Apply substitutions to a NatExpr
 substituteNat :: Map TVar NatExpr -> NatExpr -> NatExpr
