@@ -1,0 +1,53 @@
+module main (composed, branched, bound, boundTwice, named, chosen, labeled, viaRecord)
+
+import root-cpp
+import root-py
+import root-r
+
+source Cpp from "m.hpp" ("c_mapi", "addr", "applyAll")
+source Py from "m.py" ("pymap")
+source R from "m.R" ("r_add3", "r_inc")
+
+c_mapi :: (Int -> Int) -> [Int] -> [Int]
+pymap :: (Int -> Int) -> [Int] -> [Int]
+addr :: Real -> Real -> Real
+applyAll :: [Real -> Real] -> Int -> Int
+r_add3 :: Int -> Int -> Int
+r_inc :: Int -> Int
+
+composed :: Int -> [Int] -> [Int]
+composed a b = c_mapi (r_add3 (r_inc a) . (\x -> r_inc x)) b
+
+branched :: Bool -> Int -> [Int] -> [Int]
+branched p a b = c_mapi (? p = (r_add3 (r_inc a) . (\x -> r_inc x)) : (\x -> r_inc x)) b
+
+bound :: Int -> [Int] -> [Int]
+bound a b = c_mapi (let k = r_inc a in \x -> r_add3 k x) b
+
+boundTwice :: Int -> [Int] -> [Int]
+boundTwice a b = c_mapi (let k = r_inc a in let j = r_inc k in \x -> r_add3 k (r_add3 j x)) b
+
+addk :: Int -> Int -> Int
+addk k = let j = r_inc k in \x -> r_add3 j x
+
+named :: Int -> [Int] -> [Int]
+named a b = c_mapi (addk a) b
+
+chosen :: Int -> [Int] -> [Int]
+chosen a b = c_mapi (? (a > 1) = addk a : addk (r_inc a)) b
+
+labeled :: Int -> [Int] -> [Int]
+labeled a b = c_mapi (foo@r_add3 (r_inc a)) b
+
+record Fs where
+  fa :: Real -> Real
+
+mkRec :: Real -> Fs
+mkRec k = { fa = \x -> addr x k }
+
+useRec :: Fs -> Int -> Int
+useRec r x = applyAll [.fa r, .fa r] x
+
+viaRecord :: Real -> [Int] -> [Int]
+viaRecord k xs = pymap (\x -> useRec r x) xs where
+  r = mkRec k

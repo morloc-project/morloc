@@ -329,6 +329,14 @@ pinnedToParent ConS {} = True
 pinnedToParent (LabelS _ (AnnoS _ _ e)) = pinnedToParent e
 pinnedToParent e = isFunctionalData e
 
+-- | A let or a conditional whose value is a function built beneath it. A
+-- function value does not cross between languages, so the node is placed in
+-- its parent's language wherever its table offers that.
+carriesFunction :: Type -> ExprS g f a -> Bool
+carriesFunction (FunT _ _) (LetS _ _ _) = True
+carriesFunction (FunT _ _) (IfS _ _ _) = True
+carriesFunction _ _ = False
+
 -- State for the realize scoring algorithm
 data RState = RState
   { rLangs :: [Lang]
@@ -1025,8 +1033,8 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
       -- both contribute, with cross-language penalties applied per-lang. A
       -- function that is not copied lives where its let is, so the let is
       -- placed at its home.
-      let best0 = scoreApp [] (if copied then [kid e2'] else [kid e1', kid e2'])
-          best = case home of
+      best0 <- scoreAround (annoType e2') (if copied then [kid e2'] else [kid e1', kid e2'])
+      let best = case home of
             Nothing -> best0
             Just (h, _) -> case [(l, sc) | (l, sc) <- best0, LR.coLocated registry l h] of
               [] -> [(h, noScore)]
@@ -1059,7 +1067,7 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
       -- returns a parameter, score 0 in every language) mask the real cost of a
       -- heavy branch (e.g. a cross-pool recursive loop body), collapsing the
       -- manifold's language choice to an arbitrary tiebreak. Mirrors 'LetS'.
-      let best = scoreApp [] [kid c', kid t', kid e']
+      best <- scoreAround (annoType t') [kid c', kid t', kid e']
       return (IfS c' t' e', Idx i best)
     scoreExpr rstat (DoBlockS x, i) = do
       x' <- scoreAnnoS rstat x
@@ -1167,7 +1175,7 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
 
     -- A child scored, for its parent to reach.
     kid :: AnnoS (Indexed Type) Many (Indexed [(Lang, Score)]) -> Kid
-    kid x@(AnnoS (Idx _ t) _ e) = Kid t (pinnedToParent e) 0 (scoresOf x)
+    kid x@(AnnoS (Idx _ t) _ e) = Kid t (pinnedToParent e || carriesFunction t e) 0 (scoresOf x)
 
     -- Reaching a child from its parent's language: from the cheapest
     -- language for it, across a boundary, unless it is always built in its
@@ -1278,6 +1286,15 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
     componentsOf container
       | isFunctionalData container = scorePinnedComponents
       | otherwise = scoreComponents
+
+    -- The cost of a let or a conditional of the given type from its parts.
+    -- One whose value is a function is built in its parent's language
+    -- ('carriesFunction'), so it is priced from every language that may be.
+    scoreAround :: Type -> [Kid] -> MorlocMonad [(Lang, Score)]
+    scoreAround (FunT _ _) kids | any (not . null . kidTable) kids = do
+      langs <- programLangs
+      return (scoreApp [(l, mempty) | l <- unique (langs <> concatMap (map fst . kidTable) kids)] kids)
+    scoreAround _ kids = return (scoreApp [] kids)
 
     programLangs :: MorlocMonad [Lang]
     programLangs = do
@@ -1518,13 +1535,14 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
     collapseExpr heads _ lang (ConS tv n j xs, Idx i _) = do
       xs' <- mapM (collapseAnnoS heads lang) xs
       return (ConS tv n j xs', Idx i lang)
-    collapseExpr heads _ l1 (LetS v e1 e2, Idx i ss) = do
-      lang <- pickLanguage heads l1 [e1, e2] ss
+    collapseExpr heads (Idx _ gt) l1 (LetS v e1 e2, Idx i ss) = do
+      let carried = carriedTo l1 gt (LetS v e1 e2) ss
+      lang <- if carried then return l1 else pickLanguage heads l1 [e1, e2] ss
       e1' <- collapseAnnoS heads lang e1
       let inner = case lang of
             Just l | copyable e1 && holdsCallable (annoType e1) -> heads {ctxCopies = Map.insert v (e1, l) (ctxCopies heads)}
             _ -> heads {ctxCopies = Map.delete v (ctxCopies heads)}
-      e2' <- collapseAnnoS inner lang e2
+      e2' <- (if carried then collapseCarried else collapseAnnoS) inner lang e2
       return (LetS v e1' e2', Idx i lang)
     -- a reference in another language than its let gets a copy built here
     collapseExpr heads _ (Just lang) (LetBndS v, Idx ri _)
@@ -1534,11 +1552,13 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
           return (e, ci)
     collapseExpr _ _ lang (LetBndS v, Idx i _) = return (LetBndS v, Idx i lang)
     collapseExpr _ _ lang (CallS v, Idx i _) = return (CallS v, Idx i lang)
-    collapseExpr heads _ l1 (IfS c t e, Idx i ss) = do
-      lang <- pickLanguage heads l1 [c, t, e] ss
+    collapseExpr heads (Idx _ gt) l1 (IfS c t e, Idx i ss) = do
+      let carried = carriedTo l1 gt (IfS c t e) ss
+          arm = if carried then collapseCarried else collapseAnnoS
+      lang <- if carried then return l1 else pickLanguage heads l1 [c, t, e] ss
       c' <- collapseAnnoS heads lang c
-      t' <- collapseAnnoS heads lang t
-      e' <- collapseAnnoS heads lang e
+      t' <- arm heads lang t
+      e' <- arm heads lang e
       return (IfS c' t' e', Idx i lang)
     collapseExpr heads _ l1 (DoBlockS x, Idx i ss) = do
       lang <- pickLanguage heads l1 [x] ss
@@ -1634,6 +1654,11 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
           AnnoS g (Idx i _) e' <- collapseAnnoS heads lang x
           return (AnnoS g (Idx i lang) e')
       | otherwise = collapseAnnoS heads lang x
+
+    -- Whether a node of this type and table is built in language @l1@, its
+    -- parent's, for the function value it carries.
+    carriedTo :: Maybe Lang -> Type -> ExprS g f a -> [(Lang, Score)] -> Bool
+    carriedTo l1 t e ss = carriesFunction t e && maybe False (`elem` map fst ss) l1
 
     -- A named function used as a value is a lambda reached through its
     -- name, so like an inline lambda it is built in its parent's language;

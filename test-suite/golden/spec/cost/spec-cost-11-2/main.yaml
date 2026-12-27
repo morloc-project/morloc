@@ -1,0 +1,3 @@
+labeled-groups:
+  foo:
+    cache: false

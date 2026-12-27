@@ -282,6 +282,17 @@ takeCases =
         badMoving (nativeLetN 2 (IntN fv 0) (SerialLetN 7 (DebugWrapS ty 1 [(Arg 2 (Native ty), SerialPrim fv PInt)] (SerializeS (SerialPrim fv PInt) (tup [lastRd 2]))) (IntN fv 0)))
         okMoving (SerialLetN 7 (DebugWrapS ty 1 [(Arg 2 (Serial ty), SerialPrim fv PInt)] (nativeLetS 2 (IntN fv 0) (SerializeS (SerialPrim fv PInt) (tup [lastRd 2])))) (IntN fv 0))
         okMoving (nativeLetN 2 (IntN fv 0) (SerialLetN 7 (CacheBodyS ty (SerialPrim fv PInt) "c" 1 [(Arg 2 (Native ty), SerialPrim fv PInt)] (SerializeS (SerialPrim fv PInt) (tup [lastRd 2]))) (IntN fv 0)))
+    -- the packet of a value is not the native value deserialized from it
+    , testCase "a packet passed on after the native value moves" $ do
+        let nested t = SerialLetN 7 (ManS (SerialManifold 41 (makeLang "cpp" "cpp") (ManifoldFull [Arg 2 t]) HeadManifoldFormLocalForeign (SerializeS (SerialPrim fv PInt) (IntN fv 0)))) (IntN fv 0)
+            after x = nativeLetN 2 (IntN fv 0) (nativeLetN 3 (call [lastRd 2]) x)
+        okMoving (after (nested (L (SerialS ty))))
+        okMoving (after (nested (L PassthroughS)))
+        badMoving (after (nested (R ty)))
+        badMoving (after (nested (LR (SerialS ty) ty)))
+        okMoving (after (pool (Serial ty)))
+        okMoving (after (pool Passthrough))
+        badMoving (after (pool (Native ty)))
     -- a setter keeps its receiver
     , testCase "spec-own-1-24" $ do
         okMoving (nativeLetN 2 (IntN fv 0) (setK (lastRd 2)))
@@ -312,6 +323,7 @@ takeCases =
   where
     getK k i = PatN ty (PatGet (SelectorKey (k, SelectorEnd) []) [] (NativeArgExpr (rd i)))
     call xs = AppExeN ty (SrcCallP (Written 0) (Source (SrcName "f") (makeLang "cpp" "cpp") Nothing (EV "f") Nothing [] [] False False False)) (map NativeArgExpr xs)
+    pool t = SerialLetN 7 (AppPoolS ty (PoolCall 42 (Socket (makeLang "py" "py") "pipe-py") ForeignCall [Arg 2 t]) []) (IntN fv 0)
     built o = NativeManifoldM 40 (makeLang "cpp" "cpp") (Modes FormRef [] ResultOwned [(LastRead, o)]) (ManifoldFull [Arg 2 (R ty)]) (IntN fv 0)
     ok e = checkNative True (bindLetsN mode e) @?= []
     okMoving e = checkNative True (moving (bindLetsN mode e)) @?= []

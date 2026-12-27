@@ -1,0 +1,87 @@
+module main
+  ( viaPy, noted, lamPcr, compPcr, twoPcr, foldPcr, lamPrc, compPrc
+  , twoPrc, foldPrc, lamCpr, compCpr, twoCpr, foldCpr, lamCrp, compCrp
+  , twoCrp, foldCrp, lamRpc, compRpc, twoRpc, foldRpc, lamRcp, compRcp
+  , twoRcp, foldRcp
+  )
+import root-py
+import root-cpp
+import root-r
+source Py from "h.py" ("pmap", "pwrap", "pshow", "pfold", "padd")
+source Cpp from "h.hpp" ("cmap_" as cmap, "cwrap", "cshow", "cfold", "cadd")
+source R from "h.R" ("rmap", "rwrap", "rshow", "rfold", "radd")
+source R ("format" as rfmt)
+rfmt :: Real -> Str
+pmap :: (Real -> Str) -> [Real] -> [Str]
+pwrap :: Str -> Str
+pshow :: Real -> Str
+pfold :: (Real -> Real -> Real) -> Real -> [Real] -> Real
+padd :: Real -> Real -> Real
+cmap :: (Real -> Str) -> [Real] -> [Str]
+cwrap :: Str -> Str
+cshow :: Real -> Str
+cfold :: (Real -> Real -> Real) -> Real -> [Real] -> Real
+cadd :: Real -> Real -> Real
+rmap :: (Real -> Str) -> [Real] -> [Str]
+rwrap :: Str -> Str
+rshow :: Real -> Str
+rfold :: (Real -> Real -> Real) -> Real -> [Real] -> Real
+radd :: Real -> Real -> Real
+source Py from "h.py" ("pmapE")
+source R from "h.R" ("rnote")
+pmapE :: (Real -> <IO> Str) -> [Real] -> <IO> [Str]
+rnote :: Real -> <IO> Str
+
+--' Python has a function of the same name as R's
+viaPy :: [Real] -> [Str]
+viaPy xs = pmap (\x -> cwrap (rfmt x)) xs
+lamPcr :: [Real] -> [Str]
+lamPcr xs = pmap (\x -> cwrap (rshow x)) xs
+compPcr :: [Real] -> [Str]
+compPcr xs = pmap (cwrap . rshow) xs
+twoPcr :: Real -> [Real] -> [Str]
+twoPcr k xs = pmap (\x -> cwrap (rshow (padd x k))) xs
+foldPcr :: [Real] -> [Real] -> [Str]
+foldPcr ys xs = pmap (\x -> cshow (cfold radd x ys)) xs
+lamPrc :: [Real] -> [Str]
+lamPrc xs = pmap (\x -> rwrap (cshow x)) xs
+compPrc :: [Real] -> [Str]
+compPrc xs = pmap (rwrap . cshow) xs
+twoPrc :: Real -> [Real] -> [Str]
+twoPrc k xs = pmap (\x -> rwrap (cshow (padd x k))) xs
+foldPrc :: [Real] -> [Real] -> [Str]
+foldPrc ys xs = pmap (\x -> rshow (rfold cadd x ys)) xs
+lamCpr :: [Real] -> [Str]
+lamCpr xs = cmap (\x -> pwrap (rshow x)) xs
+compCpr :: [Real] -> [Str]
+compCpr xs = cmap (pwrap . rshow) xs
+twoCpr :: Real -> [Real] -> [Str]
+twoCpr k xs = cmap (\x -> pwrap (rshow (cadd x k))) xs
+foldCpr :: [Real] -> [Real] -> [Str]
+foldCpr ys xs = cmap (\x -> pshow (pfold radd x ys)) xs
+lamCrp :: [Real] -> [Str]
+lamCrp xs = cmap (\x -> rwrap (pshow x)) xs
+compCrp :: [Real] -> [Str]
+compCrp xs = cmap (rwrap . pshow) xs
+twoCrp :: Real -> [Real] -> [Str]
+twoCrp k xs = cmap (\x -> rwrap (pshow (cadd x k))) xs
+foldCrp :: [Real] -> [Real] -> [Str]
+foldCrp ys xs = cmap (\x -> rshow (rfold padd x ys)) xs
+lamRpc :: [Real] -> [Str]
+lamRpc xs = rmap (\x -> pwrap (cshow x)) xs
+compRpc :: [Real] -> [Str]
+compRpc xs = rmap (pwrap . cshow) xs
+twoRpc :: Real -> [Real] -> [Str]
+twoRpc k xs = rmap (\x -> pwrap (cshow (radd x k))) xs
+foldRpc :: [Real] -> [Real] -> [Str]
+foldRpc ys xs = rmap (\x -> pshow (pfold cadd x ys)) xs
+lamRcp :: [Real] -> [Str]
+lamRcp xs = rmap (\x -> cwrap (pshow x)) xs
+compRcp :: [Real] -> [Str]
+compRcp xs = rmap (cwrap . pshow) xs
+twoRcp :: Real -> [Real] -> [Str]
+twoRcp k xs = rmap (\x -> cwrap (pshow (radd x k))) xs
+foldRcp :: [Real] -> [Real] -> [Str]
+foldRcp ys xs = rmap (\x -> cshow (cfold padd x ys)) xs
+noted :: [Real] -> <IO> [Str]
+noted xs = pmapE (\x -> do { s <- rnote x; cwrap s }) xs

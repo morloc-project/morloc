@@ -1401,17 +1401,16 @@ expressPolyExpr
         let x' = PolyBndVar (C (Idx cidx t)) idx
         return ([idx], Nothing, x')
       partialExpress x@(AnnoS (Idx _ t) (Idx cidx argLang, args) _)
-        | argLang == callLang = do
-            let argParentType = Idx cidx t
-            x' <- expressPolyExprWrap argLang argParentType x
+        -- an argument in the callee's language or a third one is evaluated by
+        -- the callee, which makes any further crossing itself. A call run as
+        -- a job may have all three the same.
+        | argLang == callLang || argLang /= parentLang = do
+            x' <- expressPolyExprWrap callLang (Idx cidx t) x
             return ([i | Arg i _ <- args], Nothing, x')
         | otherwise = do
-            let argparentType = Idx cidx t
-            letVal <- expressPolyExprWrap argLang argparentType x
+            letVal <- expressPolyExprWrap parentLang (Idx cidx t) x
             idx <- MM.getCounter
-
-            let x' = PolyLetVar (Idx cidx t) idx
-            return ([idx], Just (idx, letVal), x')
+            return ([idx], Just (idx, letVal), PolyLetVar (Idx cidx t) idx)
 expressPolyExpr _ parentLang _ (AnnoS lambdaType@(Idx midx _) (Idx _ lang, manifoldArguments) (LamS vs body)) = do
   -- A lambda value lives in the language of the expression that builds it
   -- (Realize pins it there); this clause has no crossing for a lambda in a

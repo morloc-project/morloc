@@ -1,0 +1,20 @@
+module main (first, last, given)
+
+import root-cpp
+import root-py
+
+source Cpp from "o.hpp" ("total", "plus")
+source Py from "o.py" ("after")
+
+total :: [Int] -> Int
+plus :: [Int] -> Int -> Int
+after :: Int -> Int
+
+first :: Bool -> [Int] -> Int
+first b xs = total (? b = xs : [0]) + after (total xs)
+
+last :: Bool -> [Int] -> Int
+last b xs = after (total xs) + total (? b = xs : [0])
+
+given :: Bool -> [Int] -> Int
+given b xs = plus (? b = xs : [0]) (after (total xs))

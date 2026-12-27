@@ -160,14 +160,14 @@ the same crossings at every level (COST-1).
 
 ### COST-11 The realizer places what code generation builds
 Intent: proposed
-Tests: spec-cost-11-1
+Tests: spec-cost-11-1, spec-cost-11-2
 Code: deviates (../compiler/issues/realization.md)
 
 Choosing and building use one count of crossings (COST-3) and one set of
 limits (COST-15). A node that is always generated in its parent's language
-(a lambda, a constructor application, a container of functions, a function
-argument carried into a sourced call, a literal, a variable) is counted
-only in that language. The placement built is least by COST-1 among those
+(a lambda, a let or conditional whose value is a function, a constructor
+application, a container of functions, a function argument carried into a
+sourced call, a literal, a variable) is counted only in that language. The placement built is least by COST-1 among those
 COST-15 allows, with no exceptions.
 
 ### COST-12 The statements of a do-block may run in different languages

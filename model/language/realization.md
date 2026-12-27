@@ -34,7 +34,8 @@ in one language are rejected as ambiguous.
 
 ### REAL-2 The compiler chooses an implementation and a language for each call
 Intent: proposed
-Code: conforms 2026-10-21
+Tests: spec-real-2-1
+Code: conforms 2026-12-27
 
 A term defined in morloc has no fixed language; it is realized in whatever
 language its calls need. The choice is the same each time the same program

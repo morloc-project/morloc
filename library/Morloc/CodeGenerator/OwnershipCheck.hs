@@ -546,9 +546,9 @@ nested env r = if envNested env then rViol r else []
 -- body is a frame of its own, moving the locals in @moved@ into it (OWN-3,
 -- OWN-7). One that is not called on the spot is a value that may run
 -- later, so it captures what it reads.
-frame :: Env -> St -> Int -> ManifoldForm a b -> Set.Set Int -> [Text] -> Eval
+frame :: Env -> St -> Int -> ManifoldForm (Or TypeS TypeF) b -> Set.Set Int -> [Text] -> Eval
 frame env s m form moved inner =
-  let ctx = step s [arg i | Arg i _ <- manifoldContext form]
+  let ctx = step s [arg i | a@(Arg i _) <- typeMofRs (manifoldContext form), isNativeArg a]
       arg i s'
         | Set.member i moved = moveVar env s' i
         | otherwise = readVar env s' i
@@ -560,6 +560,15 @@ frame env s m form moved inner =
         { rSt = st {stCaptured = Map.unionWith (<>) (stCaptured st) later}
         , rViol = rViol ctx <> map (("nested manifold " <> num m <> ": ") <>) inner
         }
+
+-- | Whether an argument is passed as a native value. One passed as a packet
+-- shares the index of the native value deserialized from it, and passing it
+-- reads no native value.
+isNativeArg :: Arg TypeM -> Bool
+isNativeArg (Arg _ t) = case t of
+  Serial _ -> False
+  Passthrough -> False
+  _ -> True
 
 -- | A body that may run any number of times (OWN-3): it may not take a
 -- payload from outside itself, what it takes does not outlive it, and what
@@ -576,8 +585,8 @@ region r =
         }
 
 -- | A traced body, whose arguments a failure in it records.
-traced :: Env -> [(Arg a, b)] -> Eval -> Eval
-traced env args r = r `andThen` \s -> step (forget (rBound r) s) [\s' -> readVar env s' i | (Arg i _, _) <- args]
+traced :: Env -> [(Arg TypeM, b)] -> Eval -> Eval
+traced env args r = r `andThen` \s -> step (forget (rBound r) s) [\s' -> readVar env s' i | (a@(Arg i _), _) <- args, isNativeArg a]
 
 walkS :: Env -> St -> SerialExpr -> Eval
 walkS env s e = case e of
@@ -585,10 +594,10 @@ walkS env s e = case e of
   SerialLetS _ rhs body -> walkS env s rhs `andThen` \s' -> walkS env s' body
   SerializeS _ x -> walkN env s x
   ReturnS x -> walkS env s x
-  AppPoolS _ (PoolCall _ _ _ ctx) args -> step s (map (\a s' -> walkSArg env s' a) args <> [\s' -> readVar env s' i | Arg i _ <- ctx])
+  AppPoolS _ (PoolCall _ _ _ ctx) args -> step s (map (\a s' -> walkSArg env s' a) args <> [\s' -> readVar env s' i | a@(Arg i _) <- ctx, isNativeArg a])
   AppRecS _ _ xs -> step s (map (\x s' -> walkS env s' x) xs)
   AppForeignRecS _ _ _ xs -> step s (map (\x s' -> walkS env s' x) xs)
-  CacheBodyS _ _ _ _ args x -> step s [\s' -> readVar env s' i | (Arg i _, _) <- args] `andThen` \s' -> walkS env s' x
+  CacheBodyS _ _ _ _ args x -> step s [\s' -> readVar env s' i | (a@(Arg i _), _) <- args, isNativeArg a] `andThen` \s' -> walkS env s' x
   DebugWrapS _ _ args x -> traced env args (walkS env s x)
   ManS sm -> serialFrame env s sm
   LoopS _ ids body -> loop env s ids body (\env' s' b -> walkS env' s' b)

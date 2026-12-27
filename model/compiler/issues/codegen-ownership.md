@@ -167,19 +167,3 @@ Ownership.hs), the tree of borrowPartOf (a field of a conditional
   given to a sourced function) is reordered like pure work. The call-order
   pass (CallOrder.hs) avoids the question by binding every argument with a
   call or effect, up to the last one it binds, to a let in written order.
-- **Plain code is refused by the ownership check when a value is one arm of
-  a conditional and is also sent to another language.** [reproduced,
-  2026-12-26] Violates OWN-1, OWN-2; an internal error the user sees
-  (DIAG-1). With `total` from C++ and `next` from Rust,
-
-  ```
-  f :: Bool -> [Int] -> Int
-  f b xs = total (? b = xs : [0]) + next (total xs)
-  ```
-
-  fails to build: "Cpp.hs:899: C++ pool: ownership check failed (OWN-1,
-  OWN-2): manifold 1: n5083 is read after n5083 was moved"; a Rust pool
-  fails the same way (Rust.hs:2063). It builds when both calls are in one
-  language. The foreign call is probably ordered after the conditional that
-  takes the value, without its reads being counted [speculative]. It
-  stopped 6 of 25 random programs.
