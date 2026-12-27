@@ -22,6 +22,8 @@ enum Step {
     Each,
     Field(usize),
     Some,
+    /// Into the arguments of a `data` value of this constructor.
+    Arm(usize),
 }
 
 struct Bind {
@@ -92,7 +94,11 @@ impl Dims {
                 path.push(match s.as_str().ok_or_else(bad)? {
                     "*" => Step::Each,
                     "?" => Step::Some,
-                    f => Step::Field(f.strip_prefix('f').and_then(|k| k.parse().ok()).ok_or_else(bad)?),
+                    s => match (s.get(..1), s.get(1..).and_then(|k| k.parse().ok())) {
+                        (Some("f"), Some(k)) => Step::Field(k),
+                        (Some("a"), Some(k)) => Step::Arm(k),
+                        _ => return Err(bad()),
+                    },
                 });
             }
             let var = num("var")?;
@@ -844,6 +850,15 @@ unsafe fn read(
                 read(resolve(rel).map_err(DimsError::Internal)?, &s.parameters[0], rest, value, at, resolve, out)?;
             }
         }
+        Some((Step::Arm(k), rest)) => {
+            let (SerialType::Variant, Some(arm), Some(key)) = (s.serial_type, s.parameters.get(*k), s.keys.get(*k)) else {
+                return Err(mismatch());
+            };
+            if std::ptr::read(ptr) as usize == *k {
+                let fields = resolve(crate::slots::variant_payload(ptr)).map_err(DimsError::Internal)?;
+                read(fields, arm, rest, value, format!("{}.{}", at, key), resolve, out)?;
+            }
+        }
     }
     Ok(())
 }
@@ -995,6 +1010,34 @@ mod tests {
         let mut found: Vec<_> = known.iter().map(|v| Some((*v, String::new()))).collect();
         found.resize(known.len() + missing, None);
         d.fit(&mut found).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn only_the_constructor_a_value_holds_is_read() {
+        let d = dims(
+            r#"{"vars":["n","m"],"bind":[
+              {"var":0,"arg":0,"path":["a1","f0"],"of":"length"},
+              {"var":0,"arg":0,"path":["a2","f0"],"of":"length"},
+              {"var":1,"arg":0,"path":["a2","f1"],"of":"length"},
+              {"var":0,"arg":1,"path":[],"of":"length"}],"conds":[{"expr":["v0","v1","-"],"text":"n - m"}],"name":"f"}"#,
+        );
+        let s = parse_schema("v34None04Lone1aj4Both2ajaj").unwrap();
+        let v = parse_schema("aj").unwrap();
+        let (two, _t) = array(&[1, 2]);
+        let (three, _h) = array(&[1, 2, 3]);
+        let run = |tag: u8, fields: &[Array], other: &Array| {
+            let payload = if fields.is_empty() { RELNULL as i64 } else { fields.as_ptr() as i64 };
+            let slot = [tag as i64, payload];
+            let args = [Some((slot.as_ptr() as *const u8, &s)), Some((other as *const Array as *const u8, &v))];
+            unsafe { d.check(&args, &label, &|r| Ok(r as usize as *const u8)) }.map_err(|e| e.to_string())
+        };
+        let copy = |a: &Array| unsafe { std::ptr::read(a) };
+        assert_eq!(run(0, &[], &two), Ok(()));
+        assert_eq!(run(1, &[copy(&two)], &two), Ok(()));
+        let e = run(1, &[copy(&three)], &two).unwrap_err();
+        assert!(e.contains("n is 3 from the length of #0.Lone.0, but the length of #1 is 2"), "{e}");
+        assert_eq!(run(2, &[copy(&three), copy(&two)], &three), Ok(()));
+        assert!(run(2, &[copy(&two), copy(&three)], &two).is_err());
     }
 
     #[test]

@@ -1,0 +1,54 @@
+-- DIM-3: a length inside a `data` value is checked as any other, for the
+-- constructor the value holds.
+module main (dotBox, rest, pick, boxes, inner, chunk, stack, area, grid, either, wrapped)
+
+import root-py
+import vector-py
+
+source Py from "src.py"
+  ("one" as dotBox, "one" as rest, "one" as pick, "one" as boxes, "one" as inner, "one" as chunk, "one" as stack, "one" as area,
+   "one" as grid, "one" as either, "one" as wrapped)
+
+data Box a = Box a
+data Arm a b = Neither | Lone a | Both a b
+data Chunk (n :: Nat) = Chunk Int (Vector n Int) | Pair (Vector (2 * n) Int)
+data Side (n :: Nat) = L (Vector n Int) | R (Vector n Int)
+data Which (n :: Nat) (m :: Nat) = First (Vector n Int) | Second (Vector m Int)
+type Boxed a = Box a
+newtype Wrap a = (Int, Boxed a)
+record Held a where
+  tag :: Str
+  held :: Arm a a
+
+--' One boxed length, shared
+dotBox :: Box (Vector n Int) -> Vector n Int -> Int
+
+--' A boxed length and a condition
+rest :: k@Int -> Box (Vector n Int) -> [Vector (k - n) Int] -> Int
+
+--' A length only some constructors hold
+pick :: k@Int -> Arm (Vector n Int) (Vector m Int) -> Vector n Int -> [Vector (k - m) Int] -> Int
+
+--' Boxes in a list
+boxes :: [Box (Vector n Int)] -> ?(Vector n Int) -> Int
+
+--' Data in a record and in data
+inner :: Box (Held (Vector n Int)) -> Vector n Int -> Int
+
+--' Lengths from a parameter of the type
+chunk :: Chunk n -> Vector n Int -> Int
+
+--' A sum of boxed lengths
+stack :: Box (Vector n Int) -> Box (Vector m Int) -> Vector (n + m) Int -> Int
+
+--' A boxed literal length
+area :: Box (Vector (1 + 2) Int) -> Int
+
+--' Lengths that every constructor holds
+grid :: k@Int -> Side n -> Side m -> [Vector (n * m - k) Int] -> Int
+
+--' Lengths of which every value holds one
+either :: k@Int -> Which n m -> [Vector (n * m - k) Int] -> Int
+
+--' Data under an alias and a newtype
+wrapped :: Wrap (Vector n Int) -> Boxed (Vector n Int) -> Int

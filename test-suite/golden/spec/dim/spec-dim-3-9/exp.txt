@@ -25,4 +25,4 @@ Error: dimension mismatch in 'factor': the input gives no value of n - 1, and no
 0
 0
 Error: dimension mismatch in 'chain': the input gives no value of a or b or m, and none meets n + a * b + m = 0 (the length of argument #3), with n = 1 (from n * n)
-In 'f': `n * m - k >= 0` cannot be checked when the input gives no value of m or n (an empty list or an absent optional)
+In 'f': `n * m - k >= 0` cannot be checked when the input gives no value of m or n (an empty list, an absent optional or another constructor)

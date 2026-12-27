@@ -1,0 +1,11 @@
+-- A length inside a recursive type lies at no fixed depth.
+module tree (f)
+
+import root-py
+import vector-py
+
+source Py from "src.py" ("one" as f)
+
+data Tree a = Leaf | Node (Tree a) a (Tree a)
+
+f :: Tree (Vector n Int) -> Vector n Int -> Int

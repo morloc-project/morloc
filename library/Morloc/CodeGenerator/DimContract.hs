@@ -15,7 +15,8 @@ be non-negative (KIND-4) at the values the input gives. The nexus reads
 the relations from the command's manifest entry as a @dims@ constraint.
 
 A Nat is bound where it is a Vector's length (DIM-8), found by following
-an argument's type through lists, tuples, records, optionals and aliases,
+an argument's type through lists, tuples, records, `data` types, optionals
+and aliases,
 or where a label binds it to an argument's value.
 -}
 module Morloc.CodeGenerator.DimContract
@@ -45,8 +46,11 @@ import qualified Morloc.Typecheck.NatSolver as NS
 -- or a program whose dimensions cannot be checked.
 data Problem = Bug Text | Refuse Text
 
--- | One step from a value toward the value a binding reads.
-data Step = Each | Field Int | Some
+-- | One step from a value toward the value a binding reads. A step into a
+-- constructor's arguments, as a tuple, holds its position and how many
+-- constructors the type has.
+data Step = Each | Field Int | Some | Arm Int Int
+  deriving (Eq)
 
 -- | Where a Nat is read: the argument, the path into it, and whether it is
 -- that value's length or its integer value. A length that is an expression
@@ -135,7 +139,7 @@ contractOver scope name t labels binds
         MT.intercalate " and " (List.nub (map relationText r))
           <> " cannot be checked when the input gives no value of "
           <> MT.intercalate " or " (List.nub [display v | v <- Set.toList (Set.unions (map relationVars r)), v `notElem` constant, not (unnamed v)])
-          <> " (an empty list or an absent optional)"
+          <> " (an empty list, an absent optional or another constructor)"
   | otherwise = do
       bindJs <- mapM bindJson binds
       condJs <- sequence (map rootJson roots <> map condJson conds <> map eqJson eqs <> map multipleJson multiples)
@@ -291,7 +295,7 @@ contractOver scope name t labels binds
       [ g
       | g0 <- groups relations
       , let lacking = [o | o <- optional, not (Set.disjoint o (Set.unions (map relationVars g0)))]
-      , g <- if length lacking > 8 then [g0] else concatMap (undecided g0) (drop 1 (List.subsequences lacking))
+      , g <- if length lacking > 8 then [g0] else concatMap (undecided g0) (filter (not . someGiven . Set.unions) (drop 1 (List.subsequences lacking)))
       ]
     undecided g0 lacking =
       let absent = unfound (Set.unions lacking)
@@ -310,11 +314,27 @@ contractOver scope name t labels binds
       Map.elems (Map.fromListWith Set.union [(ks, Set.singleton v) | v <- vars, ks@(_ : _) <- [slotsOf v]])
         <> [Set.singleton v | (_, v, e) <- roots, not (increasing v e)]
     unfound vs = foldl (\acc (w, v, e) -> if any (`Set.member` acc) (w : List.delete v (Set.toList (NS.freeNatVars e))) then Set.insert v acc else acc) (Set.union never vs) roots
-    slotsOf v =
-      let slots = [(bindArg b, reverse (dropWhile (not . mayLack) (reverse (bindPath b)))) | b <- binds, bindVar b == v]
-       in if any (null . snd) slots then [] else List.sort (List.nub [(k, map stepText path) | (k, path) <- slots])
+    slotsOf v
+      | someGiven (Set.singleton v) = []
+      | otherwise =
+          List.sort . List.nub $
+            [ (bindArg b, map stepText (reverse (dropWhile (not . mayLack) (reverse (bindPath b)))))
+            | b <- binds
+            , bindVar b == v
+            ]
+    -- Whether every input gives a value to one of the variables at least.
+    someGiven vs = any always (Map.fromListWith (<>) [(bindArg b, [bindPath b]) | b <- binds, Set.member (bindVar b) vs])
+    -- Whether every value reaches the end of one of the paths at least.
+    always paths = any null paths || any reached (List.nub [step | (step : _) <- paths])
+      where
+        under step = [rest | (step' : rest) <- paths, step' == step]
+        reached step = case step of
+          Field _ -> always (under step)
+          Arm _ n -> all (\i -> always (under (Arm i n))) [0 .. n - 1]
+          _ -> False
     mayLack step = case step of
       Field _ -> False
+      Arm _ n -> n > 1
       _ -> True
     -- The variable of a length whose type is an expression has no name in
     -- the signature.
@@ -477,6 +497,7 @@ stepText :: Step -> Text
 stepText Each = "*"
 stepText (Field k) = "f" <> MT.show' k
 stepText Some = "?"
+stepText (Arm k _) = "a" <> MT.show' k
 
 -- | Each newtype's header labels: the parameter and the tuple fields that
 -- reach its integer.
@@ -507,9 +528,24 @@ lengths scope headers = go (Set.empty, Set.empty, Set.empty)
         named -> unfold (withNames (Set.union (names st) (Set.fromList named)) st) k path t
     unfold st k path t = case representation scope headers t of
       Just (hs, body) -> (<>) <$> (concat <$> mapM (header k path) hs) <*> go st k path body
+      Nothing | Just arms <- constructors t ->
+        concat <$> sequence
+          [ go st k (path <> [Arm i (length arms), Field j]) x
+          | (i, xs) <- indexed arms
+          , (j, x) <- indexed xs
+          ]
       Nothing -> case TE.evaluateStep scope t of
         Just t' | t' /= t -> go st k path t'
         _ -> return []
+    -- The argument types of each constructor of a `data` type.
+    constructors t = do
+      (v, ts) <- case t of
+        AppU (VarU v) ts -> Just (v, ts)
+        VarU v -> Just (v, [])
+        _ -> Nothing
+      arms <- dataCtorsOfName scope v
+      ps <- listToMaybe [ps | (ps, _, _, _, TypedefEnum) <- Map.findWithDefault [] v scope]
+      return [map (instantiateParams (paramPairs ps ts)) xs | (_, xs) <- arms]
     -- A recursive type met again inside itself repeats at every depth, where
     -- no binding path reaches, so it is accepted only if nothing below this
     -- depth binds anything: then whatever it holds the decoders check. Each

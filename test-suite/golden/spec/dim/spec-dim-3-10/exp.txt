@@ -1,0 +1,36 @@
+1
+Error: dimension mismatch in 'dotBox': n is 3 from the length of argument #0.Box.0, but the length of argument #1 is 2
+1
+Error: dimension mismatch in 'rest': k - n >= 0 does not hold, with k = 0 (the value of argument #0), n = 3 (the length of argument #1.Box.0)
+1
+Error: dimension mismatch in 'rest': the length of argument #2[0] is 2, but its type requires k - n = 1, with k = 4 (the value of argument #0), n = 3 (the length of argument #1.Box.0)
+1
+1
+Error: dimension mismatch in 'pick': n is 2 from the length of argument #1.Lone.0, but the length of argument #2 is 1
+Error: dimension mismatch in 'pick': the input gives no value of m, and none meets k - m = 2 (the length of argument #3[0]), with k = 1 (the value of argument #0)
+Error: dimension mismatch in 'pick': the input gives no value of m, and none meets k - m >= 0, with k = -1 (the value of argument #0)
+1
+Error: dimension mismatch in 'pick': k - m >= 0 does not hold, with k = 1 (the value of argument #0), m = 2 (the length of argument #1.Both.1)
+1
+Error: dimension mismatch in 'boxes': n is 2 from the length of argument #0[0].Box.0, but the length of argument #0[1].Box.0 is 1
+Error: dimension mismatch in 'boxes': n is 2 from the length of argument #0[0].Box.0, but the length of argument #1 is 1
+1
+Error: dimension mismatch in 'inner': n is 1 from the length of argument #0.Box.0.held.Both.0, but the length of argument #0.Box.0.held.Both.1 is 2
+1
+Error: dimension mismatch in 'chunk': n is 2 from the length of argument #0.Chunk.1, but the length of argument #1 is 1
+1
+Error: dimension mismatch in 'chunk': the length of argument #0.Pair.0 is 3, but its type requires 2 * n = 2, with n = 1 (the length of argument #1)
+1
+Error: dimension mismatch in 'stack': the length of argument #2 is 2, but its type requires n + m = 3, with n = 1 (the length of argument #0.Box.0), m = 2 (the length of argument #1.Box.0)
+1
+Error: area: argument 1 is not a valid Box (Vector (1 + 2) Int)
+  at .Box[0]: expected a list of exactly 3 items, got a list of 2 items
+    {"Box":[[1,2]]}
+            ^
+1
+Error: dimension mismatch in 'grid': n * m - k >= 0 does not hold, with k = 3 (the value of argument #0), n = 1 (the length of argument #1.L.0), m = 2 (the length of argument #2.R.0)
+1
+Error: dimension mismatch in 'either': the input gives no value of n, and none meets n * m - k >= 0, with k = 5 (the value of argument #0), m = 0 (the length of argument #1.Second.0)
+1
+Error: dimension mismatch in 'wrapped': n is 2 from the length of argument #0.1.Box.0, but the length of argument #1.Box.0 is 1
+In 'f': the dimensions of Tree (Vector n Int) cannot be checked: the type is recursive, so a length or header value inside it lies at no fixed depth

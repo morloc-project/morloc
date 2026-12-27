@@ -100,7 +100,9 @@
   call. Incomplete, not unsound.
 - [read] Gap in DIM-3: a command's dimension relations are checked only on
   its arguments at entry. A value a pool reads from a file (`@open`, a load
-  function) is not checked.
+  function) is not checked. Nor are the elements of an `IStream (Vector n
+  Int)` or `IFile` argument, so `f :: IStream (Vector n Int) -> Vector n Int
+  -> Int` states a relation nothing checks [read, 2026-12-26].
 - [read] Gap in DIM-3: a `@default` that violates a command's dimension
   relations is reported only when the command runs with it, not at
   compile time.
@@ -129,7 +131,10 @@
 - [reproduced, 2026-10-30] Gap in records.md: a record field may name a Nat
   variable the record does not take (`record TwoOpts where left :: Vector
   n Int; right :: Vector n Int`); all fields share it, which no item
-  states. Golden spec-dim-3-2 relies on it.
+  states. Golden spec-dim-3-2 relies on it. A `data` type may too, and the
+  variable is then the using signature's: with `data D = D (Vector n Int)`,
+  `f :: Vector n Int -> D -> Int` requires equal lengths
+  [reproduced, 2026-12-26].
 - [read] Solving a Nat equation (NatSolver solveSOP) keeps only solutions
   whose coefficients are non-negative, so `k ~ n - w + 1` is deferred
   rather than solved; KIND-3 allows the solution, since the position
@@ -256,18 +261,6 @@
   condition), under a pattern or an intrinsic, of a binding whose type
   holds a type variable, and the Int labels a call chooses (only Nat
   lengths are joined). Incomplete, not unsound.
-- [reproduced, 2026-11-30] Violates DIM-3. A Nat shared through a `data`
-  type is never checked at command entry. With `data Box a = Box a`,
-  `dotBox :: Box (Vector n Int) -> Vector n Int -> Int` sourced in Python
-  returns `2` for `'{"Box":[[1,2,3]]}' '[1,2]'`, while the tuple version
-  `(Vector n Int, Int)` is refused with "dimension mismatch".
-  DimContract.hs `lengths` has no `data` case: a type it cannot expand
-  binds nothing. A Packable carrier such as `Map Str (Vector n Int)`
-  probably drops the same way [speculative]. The missing case should be an
-  error, not a silent pass. The input also counts as giving `n` no value, so
-  `f :: k@Int -> Box (Vector n Int) -> [Vector (k - n) Int] -> Int` runs its
-  body at `k = 0` with a boxed length of 3, outside its domain (POLY-7)
-  [reproduced, 2026-12-26].
 - [reproduced, 2026-11-30] Widen the POLY-4/POLY-7 entry above to Type
   variables: `f x = g x where g :: a -> a; g y = "s"` is accepted and `f`
   is typed `Str -> Str`. Frontend/Typecheck.hs (~2471-2473) turns a `where`
@@ -309,7 +302,8 @@
   is consistent only once such rows are refused too.
 - [reproduced, 2026-12-04] Spec gap in DIM-3: a length or header value
   inside a recursive type (`record Tree (n :: Nat) where v :: Vector n Int;
-  kids :: [Tree n]`, `f :: Tree n -> Vector n Int`) lies at no fixed path,
+  kids :: [Tree n]`, `f :: Tree n -> Vector n Int`; or `data Tree a = Leaf |
+  Node (Tree a) a (Tree a)` at `Tree (Vector n Int)`) lies at no fixed path,
   which the `dims` binding paths cannot express. DimContract.lengths
   refuses such a type at build ("In 'f': the dimensions of Tree n cannot be
   checked: the type is recursive"). At a recursive occurrence it replaces
