@@ -4,4 +4,4 @@
 numbered: must number `Blue` as 2
 wide: must number `Blue` as 2
 owned: must be `Copy`
-extra: pattern `&Color::Grey` not covered
+extra: pattern `&__morloc_src_1::Color::Grey` not covered

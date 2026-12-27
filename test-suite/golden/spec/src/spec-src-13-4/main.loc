@@ -1,0 +1,14 @@
+-- SRC-13: a sourced file's public items may have the names of Rust's prelude.
+-- The generated code still means Rust's own, whether it writes `Vec` and
+-- `Option` for a value or matches `None`.
+module main (lens, both)
+
+import root-rust
+
+source Rust from "f.rs" ("lens", "opt", "made")
+lens :: [Str] -> [Int]
+opt :: Int -> ?Str
+made :: Int -> Try Str Int
+
+both :: Int -> (?Str, Try Str Int)
+both n = (opt n, made n)

@@ -88,10 +88,6 @@
   with a deprecation warning. Proposal and open questions:
   /work/plans/source-type-forms.md.
 
-- **The Rust source type-variable mask is keyed by the bare source name.**
-  [read] Two Rust files that each define `f` share one mask (Rust.hs
-  `buildSrcTypeVarMask`). Crate-root `include!` already forbids the two
-  definitions; for source-type-forms, which owns per-file scope.
 - **A sourced file's identity is its spelling, not the file.** [read,
   2026-11-02; needs a design] Python bindings and import paths are now
   injective in the written path (case kept, normalised, plane-relative),

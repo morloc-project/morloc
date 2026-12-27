@@ -1,0 +1,2 @@
+refused
+error[E0603]: function `f` is private

@@ -203,3 +203,29 @@ the directory the build ran in or the program file's own directory; for an
 installed program, from its install root. `.morloc.source` in an R file names
 a file from that file's directory, or else from the exposed R files
 (PKG-23), also when it is called after the file was loaded.
+
+### SRC-13 Each sourced Rust file is a module of its own
+Intent: ruled 2026-12-27
+Tests: spec-src-13-1, spec-src-13-2, spec-src-13-3, spec-src-13-4
+Code: conforms 2026-12-27
+
+A Rust file a program sources is a module of the pool's crate, so it is
+written as any module is: it may open with `//!` or `#![allow(...)]`, load a
+module beside it (`mod util;`), and use, define or import any name without
+regard to other files. Two files may define one name.
+
+What morloc names in a file is visible to the crate, `pub` or `pub(crate)`: a
+sourced function, a type a `type`, `record` or `data` declaration maps to, and
+the fields of a mapped record. A private one is refused by the Rust compiler,
+naming it. A sourced function is always the one of the file it is sourced
+from.
+
+A file reaches a public item of another sourced file as `crate::Name`, or
+`use crate::Name;`, and a generated type by its path (GEN-4). A
+`macro_rules!` macro is seen by other files only if it is exported. A mapped
+type is written by its name alone, so when two files each have a public type
+of one name, a program that maps that name does not build. A mapped type
+named like an item of Rust's prelude (`Vec`, `Option`) means Rust's.
+
+Why: 2026-12-27, a file included in the crate root broke others by a `use`, a
+helper or a type alias of its own.

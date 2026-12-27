@@ -2,7 +2,7 @@
 //
 // The Rust translator (Members/Rust.hs + RustPrinter.hs) splices five
 // sections into this file at the section markers below, in order:
-//   1. sourced Rust modules  (`source Rust from "..."` -> include!)
+//   1. sourced Rust modules  (`source Rust from "..."` -> a module each)
 //   2. schema table + per-record marshalling impls
 //   3. compile-time type-assertion shims (empty in v1)
 //   4. manifold function definitions
@@ -17,7 +17,7 @@
 // marker (the splicer splits on every occurrence).
 #![allow(dead_code, unused_variables, unused_unsafe, unused_mut, non_snake_case, non_camel_case_types, unused_imports, unused_parens, unexpected_cfgs)]
 
-// Sourced files are included at the crate root, so this file binds no name a
+// The public items of sourced files come to the crate root, so this file binds no name a
 // user file might: runtime items are written by path, its traits are in scope
 // unnamed (for method calls), and its own items start with __morloc.
 use ::rustmorloc::{ToVoidstar as _, FromVoidstar as _};

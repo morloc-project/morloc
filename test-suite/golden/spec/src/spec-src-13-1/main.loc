@@ -1,0 +1,29 @@
+-- SRC-13: each sourced Rust file is a module of its own. Both files define a
+-- private `helper`, import one name, and have a function `total`; one opens
+-- with inner doc and lint attributes, has a `main`, hides `Result`, and loads
+-- a module beside it. A type of one is used by the other.
+module main (sums, boxes, first)
+
+import root-rust
+
+source Rust from "a/a.rs" ("total" as totalA, "mkBox", "Boxed" as mkBoxed)
+source Rust from "b.rs" ("total" as totalB, "unBox")
+
+record Pt where
+  x :: Int
+record Rust => Pt = "Pt"
+
+totalA :: [Int] -> Int
+totalB :: a -> Int
+mkBox :: Int -> Pt
+mkBoxed :: Int -> Pt
+unBox :: Pt -> Int
+
+sums :: [Int] -> (Int, Int)
+sums xs = (totalA xs, totalB xs)
+
+boxes :: Int -> [Int]
+boxes n = [unBox (mkBox n), .x (mkBoxed n)]
+
+first :: [Int] -> Int
+first xs = .[0] xs

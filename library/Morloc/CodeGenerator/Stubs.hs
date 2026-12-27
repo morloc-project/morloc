@@ -113,7 +113,7 @@ data StubNative = StubNative
   -- ^ a generated record that refers to itself, held as a handle (GEN-1)
   , nvByValue :: TypeF -> Bool
   -- ^ a parameter of this type is taken by value (CPP-1, RUST-5)
-  , nvGenericMask :: SrcName -> Maybe [(Bool, Bool)]
+  , nvGenericMask :: Source -> Maybe [(Bool, Bool)]
   -- ^ per parameter, whether it is a type variable's (RUST-1) and whether
   -- it is a function
   , nvPyKind :: TVar -> Maybe Text
@@ -339,7 +339,7 @@ writeStubs' lang sl native = do
               docs = case ssDocs s of
                 ArgDocSig _ as _ -> as
                 _ -> []
-              masks = nvGenericMask native (srcName (ssSource s))
+              masks = nvGenericMask native (ssSource s)
               rawNames =
                 [ paramName scope (atMay docs i) (join' (atMay written i)) i
                 | i <- [0 .. length pts - 1]

@@ -139,23 +139,7 @@
 - **A Rust type file imports the whole crate root.** [read, 2026-11-18]
   Violates GEN-6 (a file imports only what its definitions name).
   Rust.hs rustTypeFiles writes `use crate::*;` atop every type file (and
-  private modules), so a sourced crate-root item outranks a prelude name
-  the file uses unqualified (`Vec`, `String`, `Option`). Not reproduced.
-- **A Rust `data` type kept in the pool is declared at the crate root.**
-  [reproduced, 2026-12-05] GEN-10. A record kept in the pool goes to
-  `crate::mlc_pool`, but a `data` type kept there (its arm holds a
-  user-mapped type) is declared at the crate root under its bare name
-  (Rust.hs `declareOrKeep`, else branch), so sources can name it and a
-  user type of the same name collides. Repro: /work/tests sumtypes
-  05-music-algebra/core main-rust.loc: `Control` (an arm holds the mapped
-  `Q`) is `pub enum Control` at the pool's src/main.rs, absent from
-  `morloc types`, and impl.rs names it bare. spec-gen-10-1 covers records
-  only.
-- **A Rust record named like a prelude type is kept in the pool.** [read,
-  2026-11-18] Gap in GEN-10. Rust.hs planRustPublic `nameOk` keeps a
-  record named `String` or `Vec` (and every record holding it) out of the
-  Rust type files, while C++ makes it public; GEN-10 does not list the
-  case. Repro: /work/plans/generated-native-types/audit-repros/p6opt.
+  private modules).
 - **Legacy form warnings are given only in the program's own modules.**
   [reproduced, 2026-11-18] Gap in GEN-3. Desugar.hs (about 1394) warns of a
   legacy form (`"dict"`, `"struct"`) in the program's modules, never in an

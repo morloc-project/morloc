@@ -103,9 +103,7 @@ build writes one file under the build directory:
 `pools/types/rust/mlc/types/l/p.rs`, `pools/types/py/mlc_types/l/p/__init__.py`. The pool includes it before any
 sourced file, so a sourced file may name the type. A sourced C++ or
 Python file may also import the file itself, by the path above relative
-to `pools/types/<lang>`. In Rust every sourced file is part of the crate
-root; a sourced file names a type by its path, and two sourced files that
-both `use` the same name clash. A C++ file writes every namespace it names
+to `pools/types/<lang>`. A sourced Rust file names a type by its path. A C++ file writes every namespace it names
 from the global scope (`::std::vector`), so no library or package name
 hides one; C++ written inside a generated namespace must do the same. Its
 contents are a function of the program's closure, and it includes or

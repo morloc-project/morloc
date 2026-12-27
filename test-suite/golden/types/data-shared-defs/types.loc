@@ -5,9 +5,8 @@
 -- has to NAME these types, which is what makes the per-language declarations
 -- load-bearing rather than decorative.
 --
--- The two languages differ in what they can name. A sourced Rust file is
--- spliced into the pool crate root, where item order does not matter, so it
--- can name a type the compiler generates -- `Action` and `Level` carry no
+-- The two languages differ in what they can name. A sourced Rust file is a
+-- module of the pool crate, where item order does not matter, so it can name a type the compiler generates -- `Action` and `Level` carry no
 -- Rust declaration for that reason. A sourced C++ header is included before
 -- the compiler's own declarations, so it can name nothing generated and
 -- every type it speaks is declared in the header and mapped here.

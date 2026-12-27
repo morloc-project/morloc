@@ -1,0 +1,13 @@
+-- SRC-13: a sourced function must be `pub`: a private one is refused, and a
+-- public function of the same name in another file is never called instead.
+module main (go)
+
+import root-rust
+
+source Rust from "a.rs" ("f")
+source Rust from "b.rs" ("g")
+f :: Int -> Int
+g :: Int -> Int
+
+go :: Int -> Int
+go n = f (g n)

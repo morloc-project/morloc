@@ -4,16 +4,9 @@ Each pool puts the runtime binder (rustmorloc, cppmorloc and the libmorloc
 C API, rmorloc, pymorloc) and its own generated names in the scope where
 user sources live, so a user file can collide with them. Spec gap:
 model/language/sources.md says nothing about which names a sourced file
-may use. Python is the exception: each sourced file is its own module and
-calls are qualified (`__morloc_src_<name>.f`).
+may use. Python and Rust are the exceptions: each sourced file is its own
+module and calls are qualified (`__morloc_src_<name>.f`).
 
-- [read] Rust: sourced files are `include!`d at the crate root, where
-  generated code still names the standard prelude (`Vec`, `Option`,
-  `Result`, `Box`, `String`) and its macros (`vec!`, `format!`) unqualified,
-  and native type forms (`Vec<$1>`) are user-written text. A user file that
-  defines `struct Vec` or `macro_rules! vec` changes what generated code
-  means. Runtime items and generated items are already reached by path or
-  a reserved `__morloc` name.
 - [reproduced, d352b5d4] C++: user headers are included after the precompiled header,
   which brings the libmorloc C API into the global namespace (`typedef
   struct Schema`, about 180 functions), and before cppmorloc.hpp, whose
@@ -66,13 +59,10 @@ calls are qualified (`__morloc_src_<name>.f`).
   (`interweave_strings`, ...); Python qualifies such a source through
   `builtins` (ldBuiltinQualifier), C++ has no equivalent yet.
 - [reproduced 2026-11-02] SRC-6 checks only the names a program sources, but
-  a C++ header or an `include!`d Rust file puts its whole content in the
-  pool's scope. The 93 morloc.h macros the precompiled header brings in
+  a C++ header puts its whole content in the pool's scope. The 93 morloc.h macros the precompiled header brings in
   (`FREE`, `ERRMSG`, `MAX_PATH_SIZE`, ...) break a user header that declares
   `static const int MAX_PATH_SIZE = 8;`; a user template `to_voidstar` is
-  called by the pool (better overload match) and aborts it (Bn-5); a
-  crate-root `pub use Strand::*` with a `None` variant breaks every Rust
-  pool (Bn-6); generated C++ locals (`__o`, `mlc_w`) are outside every
+  called by the pool (better overload match) and aborts it (Bn-5); generated C++ locals (`__o`, `mlc_w`) are outside every
   reserved prefix. Cpp.hs reads a manifold's id back from its
   name (`MT.drop 1`, `manifoldIdOf`), so renaming manifolds needs the id
   passed through first. The C++ prefix needs a ruling (briefs/B14-B15.md).

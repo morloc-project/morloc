@@ -1,0 +1,17 @@
+-- SRC-13, OWN-12: two files source one name at different types. The list each
+-- is given from the command line is read in place where its own signature says
+-- it takes a list; `place` in a.rs tells whether its slice lies in shared memory.
+module main (bytes, generic)
+
+import root-rust
+
+source Rust from "a.rs" ("place" as placeA)
+source Rust from "b.rs" ("place" as placeB)
+placeA :: [U8] -> Int
+placeB :: a -> Int
+
+bytes :: [U8] -> Int
+bytes xs = placeA xs
+
+generic :: [U8] -> Int
+generic xs = placeB xs
