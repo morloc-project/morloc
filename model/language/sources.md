@@ -58,7 +58,8 @@ A language reserves name prefixes for what its pool defines (lang.yaml
 (`ldReservedNames`: Rust `main`). A sourced name, or any `::` segment of
 one, that has a reserved prefix or is a reserved name is a compile error. The
 R pool keeps its runtime in one environment, `.__morloc`, and its
-manifolds as global `.__mm_<id>`; an R source that defines, replaces or
+manifolds and its names for sourced functions as global `.__mm_<id>` and
+`.__mm_src<file>_<name>`; an R source that defines, replaces or
 removes one of these fails to load, and so does a call that assigns one.
 The helpers user R files call, `.morloc.source`, `.morloc.pooldir` and
 `.morloc.libdir`, are bound globally. A source with no file names the
@@ -161,3 +162,27 @@ Each stub carries, as comments, the language's rules for sourced code, the
 morloc definition and native form of every type it names, and for each
 declaration its docstrings, morloc signature, argument and return types,
 and examples, so that the body can be written from the file alone.
+
+### SRC-11 Each sourced R file keeps its own names
+Intent: ruled 2026-12-26
+Tests: spec-src-11-1
+Code: conforms 2026-12-26
+
+An R file a program sources is loaded into an environment of its own, below
+the global one. A sourced name means what that file calls it: its own
+definition, else one a package it attached or R itself gives; a name the file
+lacks fails when it is first used, naming the file. R's own operators
+(`+`, `%%`, `<`) are always R's: a file that defines one the program sources
+from it is refused, though a method for one (`+.money`) is not. So two files may define the
+same name, and a helper or a counter belongs to the file that defines it.
+
+A file that a sourced file loads at its top level, with `.morloc.source` or
+`source`, is loaded into the file that asks for it, and the two share their
+names. A file loaded by two sourced files is loaded twice. Code that needs
+another file's function loads that file.
+
+`setClass`, `setGeneric`, `setMethod` and `setRefClass` define in the file. An
+S3 method a file defines for a generic of R or of an attached package is found
+wherever that generic is called. Two files that define one S4 class name, or an
+S3 method for one class and generic, still clash: R keeps one of them for code
+outside the files.

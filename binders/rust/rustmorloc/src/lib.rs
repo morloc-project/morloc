@@ -152,6 +152,7 @@ extern "C" {
     fn mlc_append(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64;
     fn mlc_concat(paths: *const *const c_char, n_paths: usize, dest: *const c_char, errmsg: *mut *mut c_char) -> i32;
     fn mlc_flush(handle: i64, errmsg: *mut *mut c_char) -> i32;
+    fn mlc_put_batch(handle: i64, batch: *const c_void, errmsg: *mut *mut c_char) -> i32;
     fn mlc_open_channel(schema: *const CSchema, errmsg: *mut *mut c_char) -> i64;
     fn mlc_settle(handle: i64, errmsg: *mut *mut c_char) -> bool;
     fn mlc_spawn(socket_path: *const c_char, mid: u32, args: *const *const u8, nargs: usize, handle: i64, errmsg: *mut *mut c_char) -> bool;
@@ -5787,8 +5788,8 @@ where
 {
     guarded_put(h, || {
         if (h as i64) >= 0 {
-            write(schema, 0, batch, h);
-            flush(h);
+            let rc = with_voidstar(batch, schema, |vs, _cs, err| mlc_put_batch(h as i64, vs, err));
+            stream_result(rc, std::ptr::null_mut(), "@fold");
         } else {
             fold_step(step, h, batch, || side_put(schema, h, batch));
         }

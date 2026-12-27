@@ -891,6 +891,27 @@ static int r_next(r_walk_t* w) {
 
 // {{{ to_voidstar
 
+// The element of a named list that a record's field `key` names, or -1.
+static int r_field_index(SEXP names, const char* key) {
+    for (int j = 0; j < length(names); j++) {
+        if (strcmp(CHAR(STRING_ELT(names, j)), key) == 0) return j;
+    }
+    return -1;
+}
+
+// Raise what is wrong with the names a list gives a record (WIRE-17).
+static void __attribute__((noreturn)) r_names_error(const Schema* schema, SEXP names) {
+    size_t n = (size_t)xlength(names);
+    const char** given = (const char**)R_alloc(n ? n : 1, sizeof(char*));
+    for (size_t i = 0; i < n; i++) given[i] = CHAR(STRING_ELT(names, (R_xlen_t)i));
+    char* problem = mlc_record_names_problem(schema, given, n);
+    size_t len = problem ? strlen(problem) : 0;
+    char* text = R_alloc(len + 1, 1);
+    memcpy(text, problem ? problem : "", len + 1);
+    free(problem);
+    raise_error("%s", text);
+}
+
 // Resolve a constructor name against a variant schema's key list, yielding
 // its tag. The tag is the constructor's position in the declaration, which is
 // what the wire carries, and the keys arrive in that same order.
@@ -1120,21 +1141,18 @@ static void r_size_step(r_walk_t* w, const Schema* schema, SEXP obj, size_t idx)
                     if (names == R_NilValue) {
                         MORLOC_ERROR("List must have names for MORLOC_MAP");
                     }
+                    R_xlen_t found = 0;
                     for (size_t i = 0; i < schema->size; ++i) {
-                        int index = -1;
-                        for (int j = 0; j < length(obj); j++) {
-                            if (strcmp(CHAR(STRING_ELT(names, j)), schema->keys[i]) == 0) {
-                                index = j;
-                                break;
-                            }
-                        }
+                        int index = r_field_index(names, schema->keys[i]);
+                        found += index != -1;
                         if (index != -1) {
                             SEXP value = VECTOR_ELT(obj, index);
                             r_size_child(w, schema->parameters[i], value, 1);
                         } else if (schema->parameters[i]->type != MORLOC_OPTIONAL) {
-                            MORLOC_ERROR("the record has no field '%s'", schema->keys[i]);
+                            r_names_error(schema, names);
                         }
                     }
+                    if (found != xlength(obj)) r_names_error(schema, names);
                     return;
                 } else {
                     MORLOC_ERROR("Expected a named list for MORLOC_MAP");
@@ -1971,23 +1989,20 @@ static void r_write_step(r_walk_t* w, const Schema* schema, void* dest, SEXP obj
                     if (names == R_NilValue) {
                         MORLOC_ERROR("List must have names for MORLOC_MAP");
                     }
+                    R_xlen_t found = 0;
                     for (size_t i = 0; i < schema->size; ++i) {
-                        int index = -1;
-                        for (int j = 0; j < length(obj); j++) {
-                            if (strcmp(CHAR(STRING_ELT(names, j)), schema->keys[i]) == 0) {
-                                index = j;
-                                break;
-                            }
-                        }
+                        int index = r_field_index(names, schema->keys[i]);
+                        found += index != -1;
                         if (index != -1) {
                             SEXP value = VECTOR_ELT(obj, index);
                             r_write_child(w, schema->parameters[i], (char*)dest + schema->offsets[i], value);
                         } else if (schema->parameters[i]->type == MORLOC_OPTIONAL) {
                             *(relptr_t*)((char*)dest + schema->offsets[i]) = RELNULL;
                         } else {
-                            MORLOC_ERROR("the record has no field '%s'", schema->keys[i]);
+                            r_names_error(schema, names);
                         }
                     }
+                    if (found != xlength(obj)) r_names_error(schema, names);
                 } else {
                     MORLOC_ERROR("Expected a named list for MORLOC_MAP");
                 }

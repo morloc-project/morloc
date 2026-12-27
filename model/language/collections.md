@@ -35,14 +35,13 @@ wording of its message may differ by language.
 Rejected: a `Try` or `?T` result, which would change the type of `.[i]`, and
 whatever the realizing language does, which would break COLL-3.
 
-### COLL-5 A map with a repeated key
-Intent: open
-Code: unaudited
+### COLL-5 A map with a repeated key keeps the last pair
+Intent: ruled 2026-12-26
+Code: deviates (issues/values.md)
 
 `Map k v` is a distinct type over a list of key-value pairs. When a value
-arriving as pairs repeats a key, is the result (a) the first pair,
-(b) the last pair, or (c) a failure? The answer must not depend on the
-language that builds the map.
+arriving as pairs repeats a key, the last pair with that key wins, whatever
+language builds the map and whether or not one does.
 
 ### COLL-6 A set has no order
 Intent: ruled 2026-10-29

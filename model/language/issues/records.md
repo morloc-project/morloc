@@ -53,10 +53,6 @@
   recursion. The self-recursive record fails in g++ (`MlcNode<R>` before
   `R`). Question: is a record cycle guarded by `?`/`[ ]` legal, self and
   mutual alike? Repro: /work/plans/model-audit-2026-10-21/repro/C/sum/cyc1..4.loc.
-- **A JSON record argument with unknown keys is accepted.** [reproduced,
-  2026-10-21] `'{"a":1,"b":"x","c":4}'` for `P {a, b}` runs in py, cpp and
-  r; a missing key is refused. No item covers extra keys on input.
-
 - [reproduced, 2026-11-05] Violates REC-4: comparing two bare record
   literals (`{x = 1} == {x = 2}`) is refused at the `==`, not at the
   literal, with "No matching implementation found for '==' at type Record

@@ -121,6 +121,38 @@ preference, then size).
   and is reached only through strict positions (no conditional arm, lambda
   or `@try` region). Open in COST-13: whether EVAL-3 lets such a value be
   computed in the caller's pool.
+- **A call inside a lambda runs in the wrong language when three
+  languages meet: silently wrong results.** [reproduced, 2026-12-26]
+  Violates REAL-2. Where a higher-order function of language A is given
+  `\x -> f (g x)`, `f` of B and `g` of C, all distinct, A's pool calls
+  `g` itself instead of calling C's pool. Found for A, B, C in every
+  tested order of Python, C++ and R; `f . g` is the same, and so is `g`
+  passed as a function (`\x -> fold_cpp add_r x ys` given to Python).
+  With a name A also has, the answer is wrong:
+
+  ```
+  source Py from "h.py" ("pmap")          -- [f(x) for x in xs]
+  source Cpp from "h.hpp" ("shout")       -- s + "!"
+  source R ("format" as rfmt)
+  pmap :: (Real -> Str) -> [Real] -> [Str]
+  shout :: Str -> Str
+  rfmt :: Real -> Str
+  viaPy :: [Real] -> [Str]
+  viaPy xs = pmap (\x -> shout (rfmt x)) xs
+  noHof :: Real -> Str
+  noHof x = shout (rfmt x)
+  ```
+
+  `viaPy '[3.0]'` prints `["3.0!"]` (Python's `format`); `noHof 3.0`
+  prints `"3!"`, which is right. Without a name in common a C++ pool does
+  not compile, and an R or Python pool tries to load the other language's
+  source file. `morloc dump pools` shows it: `n = format(x)` in pool py.
+  Cause [read]: Express.hs `partialExpress`, in the not-local lambda case
+  of `expressPolyExpr`. An argument in neither the lambda's nor the
+  callee's language is bound by a let in the lambda's pool, but is
+  lowered with `expressPolyExprWrap argLang`, as if its parent were in its
+  own language, so no remote interface is made; the parent is
+  `parentLang`.
 - **A lambda handed to Python is realized in C++.** [reproduced,
   2026-12-04] A compiler bug, "Express.hs:1491: a lambda value is realized
   in cpp inside an expression realized in py", located at the lambda.
@@ -145,3 +177,8 @@ preference, then size).
   parent's language (`l1`), so the lambda was collapsed under a parent
   realized in C++; the likely path is the copy of the where-bound `r`
   (ctxCopies) once `useRec` reads `r` twice. Not traced further.
+  A shorter trigger of the same message [reproduced, 2026-12-26], with
+  `c_mapi` from C++ and `r_add3`, `r_inc` from R:
+  `t a b = c_mapi (r_add3 (r_inc a) . (\x -> r_inc x)) b`. It builds with
+  `r_add3 a`, with `r_inc` in place of the lambda, or with the first
+  `r_inc` from C++.

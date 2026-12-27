@@ -42,7 +42,9 @@ preamble:
   # .libPaths() so a package of the program's closure loads with library().
   # Guarded so a missing dir adds no noise.
   - 'if (dir.exists(.morloc.libdir)) .libPaths(c(list.dirs(.morloc.libdir, recursive = FALSE), .libPaths()))'
-  - '.morloc.source <- function(p) source(if (startsWith(p, "/")) p else { src <- normalizePath(file.path(.morloc.pooldir, "..", "..", "..", p), mustWork=FALSE); cwd <- file.path(".", p); if (file.exists(src)) src else if (file.exists(cwd)) cwd else file.path(.morloc.libdir, p) }, chdir=TRUE)'
+  - 'mlc_source_path <- function(p) if (startsWith(p, "/")) p else { src <- normalizePath(file.path(.morloc.pooldir, "..", "..", "..", p), mustWork=FALSE); cwd <- file.path(".", p); if (file.exists(src)) src else if (file.exists(cwd)) cwd else file.path(.morloc.libdir, p) }'
+  # Loads a file into the sourced file that asks for it (SRC-11).
+  - '.morloc.source <- function(p) source(mlc_source_path(p), local = topenv(parent.frame()), chdir = TRUE)'
   # User R files load further files with .morloc.source and may read these
   # paths, so they are also bound where user files run.
   - 'local(for (name in c(".morloc.source", ".morloc.pooldir", ".morloc.libdir")) assign(name, get(name), envir = globalenv()))'
@@ -110,7 +112,9 @@ ldDoBlockExpr: "(function() {{expr}})"
 ldDoBlockBlock: "(function(){\n{{body}}\n})"
 ldPassTemplate: "structure({{fn}}, morloc_mid = {{mid}}L, morloc_captured = list())"
 ldPartialTemplate: "local({ {{bind_context}}mlc_clo <- function({{bound_args}}) { {{fn}}({{all_args}}) }; attr(mlc_clo, \"morloc_mid\") <- {{mid}}L; attr(mlc_clo, \"morloc_captured\") <- {{captured_list}}; mlc_clo })"
-ldImportTemplate: ".morloc.source(\"{{path}}\")"
+ldImportTemplate: "mlc_source({{index}}L, \"{{path}}\")"
+ldBuiltinOperators: ["+", "-", "*", "/", "^", "**", "%%", "%/%", "<", "<=", ">", ">=", "==", "!=", "&", "&&", "|", "||", ":"]
+ldSourcedNameTemplate: "mlc_sourced(\"{{alias}}\", {{index}}L, \"{{name}}\")"
 ldSocketPathTemplate: "paste0(.__morloc$global_state$tmpdir, \"/\", {{socket}})"
 ldResourcePackTemplate: "list(memory={{mem}}L, time={{time}}L, cpus={{cpus}}L, gpus={{gpus}}L)"
 ldReturnTemplate: "return({{expr}})"

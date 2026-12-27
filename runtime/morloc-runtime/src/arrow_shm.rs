@@ -274,8 +274,9 @@ pub fn align_to_declared(batch: &RecordBatch, declared: &Schema) -> Result<Recor
             // A conversion is accepted only when it loses nothing: casting
             // back must reproduce the original exactly (1.5 -> 1 -> 1.0 is
             // refused, "7" -> 7 -> "7" and int32 -> int64 are fine).
-            let back = arrow_cast::cast_with_options(&cast, col.data_type(), &opts).ok();
-            let lossless = back.as_ref().map_or(false, |b| b.as_ref() == col.as_ref());
+            // A column of type Null holds only nulls, which any type can.
+            let lossless = *col.data_type() == DataType::Null
+                || arrow_cast::cast_with_options(&cast, col.data_type(), &opts).is_ok_and(|b| b.as_ref() == col.as_ref());
             if !lossless {
                 return Err(err(format!(
                     "column '{}' has Arrow type {} whose values do not convert losslessly to the declared {:?}",
@@ -332,6 +333,53 @@ fn needs_compaction(data: &ArrayData) -> bool {
     data.child_data().iter().any(needs_compaction)
 }
 
+/// Whether `data` holds no rows but offsets that start above zero, as an
+/// empty slice of a text or list column does: that start lies past the
+/// values such a column keeps, which are none.
+fn starts_past_no_values(data: &ArrayData) -> bool {
+    let first = |width: usize| {
+        data.buffers().first().and_then(|b| b.as_slice().get(..width)).is_some_and(|b| b.iter().any(|&x| x != 0))
+    };
+    data.is_empty()
+        && match data.data_type() {
+            DataType::Utf8 | DataType::Binary | DataType::List(_) | DataType::Map(_, _) => first(4),
+            DataType::LargeUtf8 | DataType::LargeBinary | DataType::LargeList(_) => first(8),
+            _ => false,
+        }
+}
+
+fn any_starts_past_no_values(data: &ArrayData) -> bool {
+    starts_past_no_values(data) || data.child_data().iter().any(any_starts_past_no_values)
+}
+
+fn with_fresh_empties(data: ArrayData) -> Result<ArrayData, arrow_schema::ArrowError> {
+    if starts_past_no_values(&data) {
+        return Ok(ArrayData::new_empty(data.data_type()));
+    }
+    let children = data.child_data().iter().cloned().map(with_fresh_empties).collect::<Result<Vec<_>, _>>()?;
+    data.into_builder().child_data(children).build()
+}
+
+/// The batch with each empty slice that kept the offsets of the column it was
+/// cut from replaced by an empty column.
+pub(crate) fn drop_stale_offsets(batch: RecordBatch) -> Result<RecordBatch, MorlocError> {
+    if !batch.columns().iter().any(|c| any_starts_past_no_values(&c.to_data())) {
+        return Ok(batch);
+    }
+    let columns = batch
+        .columns()
+        .iter()
+        .map(|c| with_fresh_empties(c.to_data()).map(arrow_array::make_array))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| arrow_err("reading an empty slice", e))?;
+    RecordBatch::try_new_with_options(
+        batch.schema(),
+        columns,
+        &arrow_array::RecordBatchOptions::new().with_row_count(Some(batch.num_rows())),
+    )
+    .map_err(|e| arrow_err("reading an empty slice", e))
+}
+
 /// Rebuild a sliced array as a tight, zero-offset copy so that every
 /// buffer holds exactly the bytes of the rows it describes.
 fn compact(data: &ArrayData) -> ArrayData {
@@ -342,7 +390,7 @@ fn compact(data: &ArrayData) -> ArrayData {
 
 /// Decode dictionaries and drop slices so the batch is ready to lay out.
 pub fn normalize(batch: &RecordBatch) -> Result<RecordBatch, MorlocError> {
-    let batch = decode_dictionaries(batch)?;
+    let batch = drop_stale_offsets(decode_dictionaries(batch)?)?;
     let root = StructArray::from(batch.clone()).into_data();
     if !needs_compaction(&root) {
         return Ok(batch);
@@ -1800,6 +1848,37 @@ mod tests {
     fn with_shm<F: FnOnce()>(f: F) {
         let _guard = crate::init_test_shm();
         f();
+    }
+
+    #[test]
+    fn an_empty_slice_of_text_and_list_columns_reads_back_empty() {
+        with_shm(|| {
+            let whole = fixture();
+            for at in 0..=whole.num_rows() {
+                let rel = write_batch(&whole.slice(at, 0), None).unwrap();
+                let base = shm::rel2abs(rel).unwrap();
+                let back = unsafe { shm_to_batch(base as *const ArrowShmHeader) }.unwrap();
+                assert_eq!(back.num_rows(), 0, "{at}");
+                assert_eq!(back.schema(), whole.schema(), "{at}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_column_of_arrow_type_null_takes_the_declared_type() {
+        let nulls = |n| {
+            RecordBatch::try_new(
+                Arc::new(ArrowSchema::new(vec![Field::new("a", DataType::Null, true)])),
+                vec![Arc::new(arrow_array::NullArray::new(n))],
+            )
+            .unwrap()
+        };
+        let table = |s: &str| morloc_runtime_types::schema::parse_schema(s).unwrap();
+        for (n, schema, want) in [(0, "T:11as", DataType::Utf8), (2, "T:11a?s", DataType::Utf8), (2, "T:11a?i8", DataType::Int64)] {
+            let got = align_to_declared(&nulls(n), &table(schema)).unwrap();
+            assert_eq!((got.num_rows(), got.column(0).null_count(), got.column(0).data_type()), (n, n, &want), "{schema}");
+        }
+        assert!(align_to_declared(&nulls(2), &table("T:11as")).unwrap_err().to_string().contains("null"));
     }
 
     #[test]

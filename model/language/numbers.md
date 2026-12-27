@@ -135,3 +135,15 @@ Code: unaudited
 Is `Real` a 64-bit float in every language, or, like `Int`, each
 language's default float? Candidates: (a) always IEEE double; (b) native
 default.
+
+### NUM-11 Fixed-width arithmetic is the language's own
+Intent: ruled 2026-12-26
+Code: conforms 2026-12-26
+
+What `I8`..`I64` and `U8`..`U64` arithmetic gives when a result leaves the
+type's range is decided by the language that runs it: one may wrap, another
+carry the larger value on, another fail. The arithmetic is unchecked, so that
+it costs what the language's own does. The value is checked where it enters
+the program and where it crosses to another language (NUM-4), so a result out
+of range may be an error there. A program that must not depend on the choice of
+language keeps its results in range or uses a wider type.

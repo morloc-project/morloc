@@ -22,9 +22,9 @@ echoOptInt :: ?Int -> ?Int
 echoOptInt x = identity x
 
 
--- A quoted argument cannot carry a null: `null` on the command line is the
--- three-letter string. Omitting the argument is how a null Str is written, and
--- an optional argument may always be omitted.
+-- At an optional Str `null` is Null, as at any optional type (CLI-1), and the
+-- text is written as a JSON string. An optional argument may always be
+-- omitted.
 echoOptStr :: ?Str -> ?Str
 echoOptStr x = identity x
 

@@ -2,11 +2,6 @@
 
 There is no cache spec yet; these are gaps until one is written.
 
-- **A cached result is keyed by what the pool sources, not by what those
-  files import.** [read, 2026-10-29] The key covers the pool's source text,
-  the files its language sources, `hash-include` files and the compiler
-  version; a header or module those files load in turn is covered only when
-  it is listed under `hash-include`.
 - **A Python or R pool finds a sourced file by searching, not by the path
   that was hashed.** [read] The Python pool searches `_mlc_source_roots`
   (binders/py/lang.yaml:45, walked in pool.py:116-122): the program dir,
@@ -58,3 +53,11 @@ There is no cache spec yet; these are gaps until one is written.
   equal_hashes_of_two_types_keep_their_own_cache_entries); nothing says
   that is required, or whether one type's text spelled two ways may share
   a file.
+- **An unwritable `--log-dir` or `--summary` is ignored in silence.**
+  [reproduced, 2026-12-26] `./main --log-dir /proc/x --summary /proc/y f 1`
+  prints the result and exits 0 with no warning; a wrapper that waits for
+  the summary file waits forever. run.rs `write_summary_json` drops the
+  write error. No spec item covers it.
+- **An empty `NO_COLOR` turns color off.** [reproduced, 2026-12-26]
+  Violates ENV-3 (an empty value is an unset one). log.rs:46 tests
+  `var_os("NO_COLOR").is_none()`.

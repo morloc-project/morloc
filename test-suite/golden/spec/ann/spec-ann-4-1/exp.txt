@@ -1,0 +1,42 @@
+levels
+level 0 run 1
+[0,1,2,3,4]
+computed py
+level 0 run 2
+[0,1,2,3,4]
+level 0 same value
+[0,1,2,3,4]
+computed cpp
+level 1 run 1
+[0,1,2,3,4]
+computed py
+level 1 run 2
+[0,1,2,3,4]
+level 1 same value
+[0,1,2,3,4]
+computed cpp
+level 9 run 1
+[0,1,2,3,4]
+computed py
+level 9 run 2
+[0,1,2,3,4]
+level 9 same value
+[0,1,2,3,4]
+computed cpp
+written at 9, read at 0
+[0,1,2,3,4]
+damaged, same call
+[0,1,2,3,4]
+computed py
+is not a readable cache file
+damaged, same call again
+[0,1,2,3,4]
+fresh
+[0,1,2,3,4]
+computed py
+damaged, other call
+[0,1,2,3,4]
+computed cpp
+is not a readable cache file
+damaged, other call again
+[0,1,2,3,4]

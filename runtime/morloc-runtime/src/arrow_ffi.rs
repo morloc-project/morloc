@@ -74,7 +74,7 @@ unsafe fn arrow_to_shm_typed_impl(
     }
     // PANIC-2
     let batch = match crate::error::decode("importing an arrow table", || {
-        let batch = arrow_shm::ffi_to_batch(array, schema)?;
+        let batch = arrow_shm::drop_stale_offsets(arrow_shm::ffi_to_batch(array, schema)?)?;
         crate::arrow_ipc_reader::validate_batches(std::slice::from_ref(&batch), false)?;
         Ok(batch)
     }) {
@@ -140,8 +140,12 @@ unsafe fn arrow_stream_to_shm_typed_impl(
     let schema = arrow_array::RecordBatchReader::schema(&reader);
     // PANIC-2
     let read = crate::error::decode("reading an arrow stream", || {
-        let batches = reader.by_ref().collect::<Result<Vec<RecordBatch>, _>>()?;
-        crate::arrow_ipc_reader::validate_batches(&batches, false).map_err(|e| arrow_schema::ArrowError::InvalidArgumentError(e.to_string()))?;
+        let invalid = |e: MorlocError| arrow_schema::ArrowError::InvalidArgumentError(e.to_string());
+        let batches = reader
+            .by_ref()
+            .map(|b| arrow_shm::drop_stale_offsets(b?).map_err(invalid))
+            .collect::<Result<Vec<RecordBatch>, _>>()?;
+        crate::arrow_ipc_reader::validate_batches(&batches, false).map_err(invalid)?;
         Ok::<_, arrow_schema::ArrowError>(batches)
     });
     // PANIC-2: dropping the reader runs the producer's release.
@@ -645,8 +649,10 @@ pub fn maybe_optional(inner: Schema, nullable: bool) -> Schema {
 fn merge_table_schema_with_json(rs: &Schema, value: &serde_json::Value) -> Result<Schema, MorlocError> {
     let (discovered_order, info) = discover_json_columns(value)?;
 
+    // A list of no rows names no columns: it is an empty table.
+    let no_rows = value.as_array().is_some_and(|rows| rows.is_empty());
     for k in &rs.keys {
-        if !info.contains_key(k) {
+        if !no_rows && !info.contains_key(k) {
             return Err(MorlocError::Other(format!("Declared column '{}' missing from JSON input", k)));
         }
     }

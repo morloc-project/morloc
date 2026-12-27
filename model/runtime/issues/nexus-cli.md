@@ -120,12 +120,6 @@
   still refuse a pattern that does not fit rather than read past it.
 
 
-- **A `Str` argument file ending in a lone CR loses it.** [read 2026-12-07]
-  cli.rs ~2114-2115 strips one trailing `\n`, then one trailing `\r`
-  whether or not a `\n` was stripped, so a file whose content ends in `\r`
-  (no newline) reaches the command one byte short. Only a `\r` directly
-  before a stripped `\n` should go. Spec gap: CLI-1 does not state the
-  trailing-newline rule for raw `Str` file content.
 - **A bare `-` reads stdin even where `-` is a legal value.** [read
   2026-12-07] cli.rs `classify_arg_source` (~150-158) returns Stdin for
   `-` or `/dev/stdin` before anything else, for every argument without
@@ -156,3 +150,14 @@
   both known before the run; refuse it there, without the binding's
   internal location. Repro: `table :: Int -> <IO> (Collect (Int, Int))`
   over `@collect`, `./prog -f tsv table 2` (stdout empty, exit 1).
+- **An argument error under an action flag names a generated command.**
+  [reproduced by review, 2026-12-26] Violates CLI-23. `./m f '[x]' -s`
+  reports "mlcp_f_show: argument 1 is not a valid [Int]" for command `f`.
+- **`morloc-nexus view` prints input errors with raw control characters.**
+  [reproduced by review, 2026-12-26] The 0x1e/0x1f framing of
+  input_report.rs reaches the terminal; dispatch.rs:462 calls
+  `input_report::humanize` and view does not [read]. Seen with `d.json`
+  holding `[1,"a"]`: `morloc-nexus view d.json --schema ai8`.
+- **`view -h` offers `-s` on a pattern result, which is refused.**
+  [reproduced by review, 2026-12-26] `view --pattern P -s` says it is
+  unsupported.

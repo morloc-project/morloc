@@ -27,21 +27,26 @@ Log and benchmark lines go to stderr. A program with every label's `log` and
 
 ### ANN-4 A cached call returns the value the uncached call would
 Intent: proposed
-Code: conforms 2026-10-21
+Tests: spec-ann-4-1
+Code: conforms 2026-12-26
 
 `cache: true` is the user's claim that the labeled call is idempotent. A
 hit requires the same code and equal argument values. A call that fails is
-not memoized.
+not memoized. The compression level an entry was written at changes nothing.
+An entry whose file is damaged (its header, size, schema or frame index) is a
+miss, and is written again with a warning; one whose payload does not decode
+fails the call.
 
 ### ANN-5 What a cache key must cover
-Intent: open
-Code: unaudited
+Intent: ruled 2026-12-26
+Tests: spec-ann-5-1
+Code: conforms 2026-12-26
 
-The manual keys a call on the generated pool source, `hash-include` files and
-build parameters. A sourced file the pool loads rather than contains (a
-Python or R module) may then change without a miss, and the stale hit is a
-wrong value. Either (a) the key covers every sourced file and what it loads;
-or (b) it covers sourced files, and the user lists the rest.
+A key covers the generated source of every pool of the program, every file
+any of them sources, the files listed under `hash-include`, and the build
+parameters. The pool that makes the call is not enough: the call may run code
+of any other, through a call into it or a function value it is given. What a
+sourced file loads in turn is covered only when the user lists it.
 
 ### ANN-6 Which language a benchmark row names
 Intent: open

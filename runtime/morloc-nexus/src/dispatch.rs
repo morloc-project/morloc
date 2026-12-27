@@ -239,6 +239,14 @@ pub fn quoted(s: &str) -> String {
     morloc_runtime_types::json_text::json_string(s)
 }
 
+/// The JSON of a token taken as written at `schema`: its text at a `Str` or
+/// `?Str` position (CLI-1), and otherwise the token as a JSON string.
+pub fn literal_json(tok: &str, schema: Option<&Schema>) -> String {
+    schema
+        .and_then(|s| morloc_manifest::cli_value::text_token_json(tok, s))
+        .unwrap_or_else(|| quoted(tok))
+}
+
 /// The list packet for a `@many` slot's tokens. `literal` JSON-quotes each
 /// token so it is read as inline content rather than as a file path.
 unsafe fn assemble_many_packet(
@@ -256,9 +264,10 @@ unsafe fn assemble_many_packet(
         *mut *mut std::ffi::c_char,
     ) -> *mut u8,
 ) -> *mut u8 {
+    let elem = morloc_runtime_types::cschema::CSchema::tree(c_schema).parameters.first();
     let keepalive: Vec<std::ffi::CString> = tokens.iter()
         .map(|tok| {
-            let s = if literal { quoted(tok) } else { tok.clone() };
+            let s = if literal { literal_json(tok, elem) } else { tok.clone() };
             std::ffi::CString::new(s).unwrap()
         })
         .collect();
@@ -379,14 +388,15 @@ pub fn apply_checks(argv: &str, checks: &[Check]) -> Result<(), String> {
     Ok(())
 }
 
-/// An argv token after `-` substitution, `@check.path` validation and
-/// quoting of a `Str` argument. A failed check ends the run, prefixed by
+/// An argv token of a value of `schema` after `-` substitution,
+/// `@check.path` validation and quoting of a `Str` argument. A failed check ends the run, prefixed by
 /// `error_prefix`.
 pub fn preprocess_cli_value(
     val: String,
     checks: &[Check],
     source: SourceAtom,
     quoted_flag: bool,
+    schema: Option<&Schema>,
     error_prefix: &str,
 ) -> String {
     let v = substitute_stdio_dash(&val, checks, source).unwrap_or(val);
@@ -398,7 +408,7 @@ pub fn preprocess_cli_value(
             crate::runlog::die_with_error(&format!("{}: {}", error_prefix, e));
         }
     }
-    if quoted_flag { quoted(&v) } else { v }
+    if quoted_flag { literal_json(&v, schema) } else { v }
 }
 
 /// The parsed CLI value of one manifest arg slot.
@@ -1571,7 +1581,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
 
     use crate::sys::{
         abs2rel, build_manifest_expr, free_argument_t, get_morloc_data_packet_value,
-        initialize_positional, make_standard_data_packet, morloc_eval,
+        initialize_positional, make_arrow_data_packet, make_standard_data_packet, morloc_eval,
         parse_cli_data_argument_list,
     };
 
@@ -1716,7 +1726,14 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
     if let Some(msg) = process::take_c_errmsg(errmsg) {
         crate::runlog::die_with_error(&format!("evaluation result is not in shared memory: {}", msg));
     }
-    let result_packet = unsafe { make_standard_data_packet(result_relptr, c_return_schema) };
+    let is_arrow = unsafe { morloc_runtime_types::cschema::CSchema::tree(c_return_schema) }.serial_type == SerialType::Table;
+    let result_packet = unsafe {
+        if is_arrow {
+            make_arrow_data_packet(result_relptr, c_return_schema)
+        } else {
+            make_standard_data_packet(result_relptr, c_return_schema)
+        }
+    };
 
     if result_packet.is_null() {
         crate::runlog::die_with_error("could not build the packet for the evaluation result");
@@ -1735,7 +1752,7 @@ fn run_pure_command(cmd: &Command, args: &[ArgValue], config: &NexusConfig, mani
     }
 
     die_on_top_level_err(result_ptr, c_return_schema);
-    print_result_c(result_ptr, c_return_schema, cmd.ret.writer_schema.as_deref(), &pkt_bytes, false, config);
+    print_result_c(result_ptr, c_return_schema, cmd.ret.writer_schema.as_deref(), &pkt_bytes, is_arrow, config);
 
     for cs in &c_arg_schemas {
         unsafe { morloc_runtime_types::cschema::CSchema::free(*cs as *mut morloc_runtime_types::cschema::CSchema) };

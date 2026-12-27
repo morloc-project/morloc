@@ -195,3 +195,22 @@ the stored file. Writing is exact: an `@append`, a concatenation and an
 writes its value under its own declared type. JSON and argv text read
 under the type read (WIRE-12), so a byte list there is base64 or integers,
 never alphabet text.
+
+### WIRE-17 A record's names: only an optional field may be left out
+Intent: ruled 2026-12-26
+Tests: spec-wire-17-1
+Code: conforms 2026-12-26
+
+Where a record is read from a form that names its fields (a JSON object from
+any interface, a file or `@load`; a table header, CLI-14; a dict or a named
+list a sourced function returns), every name given is a field of the record
+and is given once. A field whose type is optional may be left out, and is then
+`Null`. Any other field left out, any unknown name and any repeated name is an
+error. In an unrolled argument a field left out takes its `@default` first.
+The rule holds at every depth, and for a record in a `@default`.
+
+A form that lists its fields in order gives every field. A `Table` keeps
+undeclared columns (CLI-14).
+
+Why: a misspelled optional field would otherwise be read as a missing one, and
+its value lost without a word.

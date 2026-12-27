@@ -41,16 +41,17 @@ realized at.
 
 ### LIT-5 String literals
 Intent: proposed
-Tests: spec-lit-5-1, spec-lit-5-2
+Tests: spec-lit-5-1, spec-lit-5-2, spec-lit-5-3
 Code: conforms 2026-10-31
 
-A string is double-quoted. The escapes are `\n \t \r \0 \\ \" \'` and any
+A string is double-quoted. The escapes are `\n \t \r \0 \\ \" \' \#` and any
 other is a lexical error. In a `"""` or `'''` string, leading spaces through the
 first newline and trailing spaces through the last are dropped, then the
 smallest common indentation is removed from every source line, an
 interpolation counting as one character of content; escapes are decoded
 after. `#{e}` splices `e`
-into the string, and requires `G |- e : Str`.
+into the string, and requires `G |- e : Str`; `\#{` is the text `#{`, and a `#`
+before anything else needs no escape.
 
 ### LIT-6 Container literals
 Intent: proposed

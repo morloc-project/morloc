@@ -111,7 +111,7 @@ fails as a late put and is not part of the result.
 ### STRM-5 What `@fold` promises when `@init` and `@combine` break their laws
 Intent: ruled 2026-11-20
 Code: conforms 2026-11-20
-Tests: spec-strm-5-1
+Tests: spec-strm-5-1, spec-strm-5-2
 
 `@fold init step combine` promises the sequential fold `foldl step init xs`
 over the batches `xs` the producer put, for any split of the batches across

@@ -1,0 +1,86 @@
+-- CLI-1: how text and stream arguments are read. A `Str` is its token, or
+-- the text of its file less one trailing newline, whatever it opens with. A
+-- `?Str` is null for `null`, the string a JSON string writes, and any other
+-- text as written: inline, from a file, in `@many` and in `@form list`. A
+-- list takes a stream packet from a file or a complete one from a pipe, and
+-- an IStream takes a stream or a list packet from either, never JSON.
+module main (text, opt, textFile, optFile, optMany, optList, optRows, setText, nums, emit, total, drainAll)
+
+import root-py
+
+source Py from "impl.py" ("ident" as text, "ident" as opt, "ident" as optFile, "ident" as optList, "ident" as optRows, "ident" as setText, "ident" as nums, "total", "is_empty" as isEmpty)
+
+--' A text token
+text :: Str -> Str
+
+--' An optional text token
+opt :: ?Str -> ?Str
+
+--' The text of a file
+textFile ::
+  --' @source file
+  Str -> Str
+textFile x = text x
+
+--' The text of a file, or null
+optFile ::
+  --' @source file
+  ?Str -> ?Str
+
+--' Optional text tokens
+optMany ::
+  --' @many
+  [?Str] -> [?Str]
+optMany xs = optList xs
+
+--' One optional text a line
+optList ::
+  --' @form list
+  [?Str] -> [?Str]
+
+record Row where
+  a :: Str
+  b :: ?Str
+
+--' Rows with an optional text cell
+optRows ::
+  --' @form list
+  [Row] -> [Row]
+
+--' @unroll
+record Opts where
+  --' A label
+  --' @arg --label
+  --' @default null
+  label :: ?Str
+  --' Tags
+  --' @arg --tag
+  --' @many
+  --' @default []
+  tags :: [?Str]
+
+--' Optional text options
+setText :: Opts -> Opts
+
+--' A list of numbers
+nums :: [Int] -> [Int]
+
+--' Stream two batches
+emit :: <IO> (Collect Int)
+emit = @stdout (\o -> do
+  _ <- @write 0 o [1, 2]
+  _ <- @flush o
+  @write 0 o [3])
+
+--' The sum of a list
+total :: [Int] -> Int
+isEmpty :: [Int] -> Bool
+
+drain :: IStream Int -> Int -> <IO> Int
+drain s acc = do
+  Ok xs <- @next s
+  ? isEmpty xs = do acc : drain s (acc + total xs)
+
+--' The sum of a stream
+drainAll :: IStream Int -> <IO> Int
+drainAll s = drain s 0

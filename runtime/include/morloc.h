@@ -1988,6 +1988,14 @@ int32_t mlc_concat(const char* const* paths, size_t n_paths,
 // to fill or for @close). No-op when the buffer is empty.
 int32_t mlc_flush(int64_t handle, ERRMSG);
 
+// Write the list `batch` as one element of a stream of lists, and flush it
+// (FOLD-9). Returns as mlc_write does.
+int32_t mlc_put_batch(int64_t handle, const void* batch, ERRMSG);
+
+// Why the `n` names cannot name the fields of the record `schema` (WIRE-17),
+// as a message the caller frees, or NULL when they can.
+char* mlc_record_names_problem(const Schema* schema, const char* const* names, size_t n);
+
 // `mlc_tell()` returns the number of elements written to the process's
 // @stdout OStream so far (its element_count), or 0 if none is open. Used by
 // @tell to thread the per-batch element offset into a with:/render: handler.

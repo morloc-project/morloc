@@ -785,6 +785,9 @@ unsafe fn morloc_eval_r(
     }
 
     let schema = (*expr).schema;
+    if (*schema).serial_type == crate::schema::SerialType::Table as u32 {
+        return eval_table(expr, bndvars);
+    }
     let (dest, width) = if dest.is_null() {
         let w = (*schema).width;
         let d = shm::shcalloc(1, w)?;
@@ -1921,6 +1924,62 @@ unsafe fn morloc_eval_r(
     }
 
     Ok(dest)
+}
+
+/// The block of a table-valued expression. A table is a block of its own
+/// size, not a value of its schema's width, so it is passed on by its block
+/// and never copied into a slot.
+unsafe fn eval_table(expr: *mut MorlocExpression, bndvars: &mut BndVars) -> Result<AbsPtr, MorlocError> {
+    let mut shadowed = Vec::new();
+    let block = match (*expr).etype {
+        MorlocExpressionType::Dat if (*(*expr).expr.data_expr).is_voidstar => {
+            Ok((*(*expr).expr.data_expr).data.voidstar as AbsPtr)
+        }
+        MorlocExpressionType::Bnd => {
+            let name = CStr::from_ptr((*expr).expr.bnd_expr).to_str().unwrap_or("");
+            bndvars.get(name).copied().ok_or_else(|| MorlocError::Other(format!("Unbound variable {}", name)))
+        }
+        MorlocExpressionType::App if (*(*expr).expr.app_expr).atype == MorlocAppExpressionType::Lambda => {
+            let app = (*expr).expr.app_expr;
+            let lam = (*app).function.lambda;
+            let mut args = Vec::with_capacity((*app).nargs);
+            for i in 0..(*app).nargs {
+                args.push(morloc_eval_r(*(*app).args.add(i), ptr::null_mut(), 0, bndvars)?);
+            }
+            for (i, value) in args.into_iter().enumerate() {
+                let var = CStr::from_ptr(*(*lam).args.add(i)).to_str().unwrap_or("");
+                shadowed.push((var, bndvars.insert(var, value)));
+            }
+            morloc_eval_r((*lam).body, ptr::null_mut(), 0, bndvars)
+        }
+        MorlocExpressionType::If => {
+            let ifx = (*expr).expr.if_expr;
+            let taken = if eval_bool((*ifx).cond, bndvars)? { (*ifx).then_branch } else { (*ifx).else_branch };
+            morloc_eval_r(taken, ptr::null_mut(), 0, bndvars)
+        }
+        MorlocExpressionType::Cond => {
+            let cx = (*expr).expr.cond_expr;
+            (|| {
+                let mut taken = (*cx).else_branch;
+                for i in 0..(*cx).n as usize {
+                    bind_lets(*(*cx).binds.add(i), bndvars, &mut shadowed)?;
+                    if eval_bool(*(*cx).conds.add(i), bndvars)? {
+                        taken = *(*cx).thens.add(i);
+                        break;
+                    }
+                }
+                morloc_eval_r(taken, ptr::null_mut(), 0, bndvars)
+            })()
+        }
+        MorlocExpressionType::Lets => {
+            let lx = (*expr).expr.lets_expr;
+            bind_lets((*lx).binds, bndvars, &mut shadowed)
+                .and_then(|_| morloc_eval_r((*lx).body, ptr::null_mut(), 0, bndvars))
+        }
+        other => Err(MorlocError::Other(format!("{:?} cannot give a table in a command that runs no pool", other))),
+    };
+    unbind_lets(shadowed, bndvars);
+    block
 }
 
 // Evaluate lets in order and bind each, recording the binding of the same

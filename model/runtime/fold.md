@@ -108,7 +108,8 @@ Checked by: a_put_while_another_steps_folds_into_its_own_fresh_slot, golden:fold
 A slot, the replay value and an empty fold's result start from a fresh
 init: Python `copy.deepcopy(init)`, Rust `B: Clone`, C++ the copy
 constructor, R `unserialize(serialize(init, NULL))` (a deep copy, since an
-environment or R6 init is passed by reference). Since a step may mutate its accumulator
+environment or R6 init is passed by reference; the environment of a sourced
+file, SRC-11, is kept and not copied, as the global one is). Since a step may mutate its accumulator
 (FOLD-1), slots sharing one init object would fold every batch into all of
 them, and the combine would count each several times; a sourced init is a
 module-level object, so later folds would start from a dirty one. The
@@ -144,14 +145,16 @@ A gather's batch type is `Send` for the same reason.
 
 ### FOLD-9 A Python or R fold fed from another pool takes the file route
 Status: implemented
-Checked by: golden:fold-native, golden:fold-placement
+Checked by: golden:fold-native, golden:fold-placement, golden:spec-strm-5-2
 
 When the fold's home is a fork pool (Python, R) and its handle crosses
 (handleCrosses), sibling workers are not forked from the bracket's worker
 and have no entry (NET-9). The put then
-writes and flushes each batch to a temp-file stream, so each is its own
-frame, and the bracket replays the stream through step on its own thread
-when the producer returns. A batch type with no wire form there is a
+writes each batch as one element of a temp-file stream of batches and
+flushes it, and the bracket steps each element on its own thread when the
+producer returns. The stream's frames are not the batches: an empty batch
+is an element like any other, and one larger than a stream buffer stays
+whole, so the replay holds the largest batch in memory. A batch type with no wire form there is a
 compile-time error. The fold holds its batches on disk until then and answers only
 after. A C++ or Rust put given a stream handle writes and flushes the
 batch the same way, so a put placed outside the fold's pool is never

@@ -400,9 +400,15 @@ def mlc_fold(schema, init, step, combine, f):
     return _mlc_fold_combine(init, combine, values + side)
 
 
+def _mlc_batches_schema(schema):
+    # FOLD-9: the schema of a list of the batches `schema` describes.
+    return morloc.schema_table([("a" + str(schema), None)])[0]
+
+
 def mlc_fold_file(schema, init, step, combine, f):
-    # FOLD-9: the handle is a stream; its batches are stepped once the
-    # producer returns.
+    # FOLD-9: the handle is a stream of batches, stepped once the producer
+    # returns.
+    schema = _mlc_batches_schema(schema)
     path = morloc.mlc_tmpfile()
     o = morloc.mlc_open_ostream(schema, path)
     try:
@@ -411,8 +417,9 @@ def mlc_fold_file(schema, init, step, combine, f):
         morloc.mlc_close(o)
     acc = [copy.deepcopy(init)]
 
-    def each(batch):
-        acc[0] = step(acc[0], batch)
+    def each(batches):
+        for batch in batches:
+            acc[0] = step(acc[0], batch)
 
     i = morloc.mlc_open_istream(schema, path)
     try:
@@ -443,7 +450,7 @@ def mlc_fold_put(schema, step, h, batch):
 def _mlc_fold_put(schema, step, h, batch):
     # FOLD-1, FOLD-9
     if h >= 0:
-        morloc.mlc_write(schema, 0, batch, h)
+        morloc.mlc_write(_mlc_batches_schema(schema), 0, [batch], h)
         morloc.mlc_flush(h)
         return
     native, value, fresh = morloc.mlc_fold_checkout(h)

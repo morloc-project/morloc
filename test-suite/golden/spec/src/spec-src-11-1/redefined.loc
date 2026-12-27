@@ -1,0 +1,11 @@
+-- SRC-11: a file may not redefine an operator of R that a program sources.
+module main (add)
+
+type R => Int = "integer"
+
+source R from "redefined.R" ("+" as plus)
+plus :: Int -> Int -> Int
+
+--' Add
+add :: Int -> Int -> Int
+add x y = plus x y

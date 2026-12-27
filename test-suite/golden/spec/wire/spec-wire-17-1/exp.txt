@@ -1,0 +1,37 @@
+{"name":"a","note":null,"at":null}
+{"name":"a","note":null,"at":{"line":3,"col":null}}
+{"name":"f","note":null,"at":{"line":9,"col":null}}
+{"name":"a","note":null,"at":{"line":1,"col":2}}
+{"name":"a","note":null,"at":null}
+{"name":"a","note":null,"at":{"line":3,"col":null}}
+{"name":"f","note":null,"at":{"line":9,"col":null}}
+{"name":"a","note":null,"at":{"line":1,"col":2}}
+{"name":"a","note":null,"at":null}
+{"name":"a","note":null,"at":{"line":3,"col":null}}
+{"name":"f","note":null,"at":{"line":9,"col":null}}
+{"name":"a","note":null,"at":{"line":1,"col":2}}
+missing field 'name'
+'Note' is not a field of this record (did you mean 'note'?); its fields are name, note, at
+'zzzz' is not a field of this record; its fields are line, col
+field 'name' is given twice
+exactly 3 items
+{"size":7,"label":null,"path":"p"}
+{"size":7,"label":"l","path":"p"}
+'sise' is not a field of this record (did you mean 'size'?); its fields are size, label, path
+[{"id":1,"tag":null},{"id":2,"tag":null}]
+[{"id":1,"tag":"x"},{"id":2,"tag":null}]
+missing: `id`
+not a field: `tagg`
+{"name":"f","note":null,"at":{"line":9,"col":null}}
+'nme' is not a field of this record; its fields are name, note, at
+{"name":"p","note":null,"at":null}
+{"name":"p","note":null,"at":{"line":1,"col":null}}
+missing field 'name'
+'nota' is not a field of this record (did you mean 'note'?); its fields are name, note, at
+'row' is not a field of this record; its fields are line, col
+{"name":"r","note":null,"at":null}
+{"name":"r","note":null,"at":{"line":1,"col":null}}
+missing field 'name'
+'nota' is not a field of this record (did you mean 'note'?); its fields are name, note, at
+'row' is not a field of this record; its fields are line, col
+field 'name' is given twice

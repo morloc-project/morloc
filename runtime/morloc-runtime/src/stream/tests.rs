@@ -310,6 +310,34 @@ fn append_refuses_a_failed_or_repaired_file() {
     }
 }
 
+// SLOT-30
+#[test]
+fn append_refuses_a_file_cut_inside_or_after_a_batch() {
+    let _shm = crate::own_test_registry();
+    let dir = TempDir::new("append_cut");
+    let whole = dir.join("whole.idx");
+    write_int_stream(&whole, &[&[1, 2, 3], &[4, 5, 6]]);
+    let bytes = std::fs::read(&whole).unwrap();
+    let (body_start, second, end) = {
+        let p = whole.to_str().unwrap();
+        let (mp, sz) = mmap_file_readonly(p).unwrap();
+        let parsed = parse_stream_file(p, mp, sz).unwrap();
+        unsafe { libc::munmap(mp as *mut libc::c_void, sz as usize) };
+        (parsed.body_start as usize, parsed.subpacket_entries[1].offset as usize, parsed.data_end as usize)
+    };
+    let root = crate::test_support::root("ai8");
+    for cut in [body_start + 5, second, second + 40, end, end + 9] {
+        let f = dir.join("cut.idx");
+        std::fs::write(&f, &bytes[..cut]).unwrap();
+        let e = append_to_path(f.to_str().unwrap(), &root).expect_err("a cut file was appended to");
+        assert!(cut < second || e.to_string().contains("no footer"), "{cut}: {e}");
+        assert_eq!(std::fs::read(&f).unwrap(), &bytes[..cut], "a refused append changed the file");
+    }
+    let f = dir.join("header.idx");
+    std::fs::write(&f, &bytes[..body_start]).unwrap();
+    close_handle(append_to_path(f.to_str().unwrap(), &root).unwrap()).unwrap();
+}
+
 #[test]
 fn concat_preserves_dest_on_missing_source() {
     let _shm = crate::own_test_registry();

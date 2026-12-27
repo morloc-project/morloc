@@ -81,8 +81,7 @@
   after DA review: including the declaring module's sources for every type
   form the pool mentions. Root forms (`type Rust => Int = "i64"`) would
   include core.rs in every Rust pool, whose flat namespace then clashes with
-  user files (E0252/E0428); R pools `source()` into one environment, so an
-  extra file can silently shadow a function; and a user who defined the
+  user files (E0252/E0428); and a user who defined the
   struct themselves gets a duplicate definition. Direction ruled
   2026-10-14: language-specific type forms move into `source` blocks, so a
   form travels with the file it is declared from; `type L =>` keeps working

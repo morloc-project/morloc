@@ -761,7 +761,7 @@ pub fn nexus_main() {
             let values = manifest.commands[idx].args.iter().zip(inputs).map(|(arg, input)| {
                 let value = match arg {
                     manifest::Arg::Positional { checks, source, quoted, .. } => {
-                        dispatch::preprocess_cli_value(input, checks, *source, *quoted, &cmd)
+                        dispatch::preprocess_cli_value(input, checks, *source, *quoted, arg.schema_root().map(|r| r.tree()), &cmd)
                     }
                     _ => input,
                 };

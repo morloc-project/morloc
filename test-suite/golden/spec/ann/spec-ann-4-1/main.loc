@@ -1,0 +1,20 @@
+-- A cached call returns the value the uncached call would (ANN-4) at every
+-- MORLOC_CACHE_COMPRESSION_LEVEL. A damaged content file is replaced, not
+-- read: by the call that wrote it, and by another call that returns the same
+-- value.
+module main (py, cpp)
+
+import root-py
+import root-cpp
+
+source Py from "lib.py" ("pyseq")
+source Cpp from "lib.hpp" ("cppseq")
+
+pyseq :: I64 -> [I64]
+cppseq :: I64 -> [I64]
+
+py :: I64 -> [I64]
+py n = c@pyseq n
+
+cpp :: I64 -> [I64]
+cpp n = c@cppseq n

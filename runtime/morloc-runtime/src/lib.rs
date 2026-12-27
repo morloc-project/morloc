@@ -86,6 +86,7 @@ pub mod daemon_ffi;
 pub mod panic_ffi;
 pub mod router_ffi;
 pub mod null_check;
+pub mod record_names;
 pub mod cli;
 pub mod log;
 pub mod env_ffi;

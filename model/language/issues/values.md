@@ -224,3 +224,15 @@ on 0.109.0 unless marked.
   with `instance Packable Int Counted` in Rust, fails with E0277 (`Counted:
   ToVoidstar`), though no `Arm` crosses. The marshalling impl is written for
   the packed type. Not tried with a non-optional field.
+- **A `Map` keeps a repeated key where nothing packs it.** [reproduced,
+  2026-12-27] Violates COLL-5. `f x = x` at `Map Str Int -> Map Str Int` on
+  `[["a",1],["a",2]]` returns both pairs when the command runs no pool. So
+  does a Python pool in a program that imports `map` and not `map-py`:
+  `pick n x y = ? (note n > 1) = x : y`, with `note` sourced from Python.
+  With `map-py` imported it gives `[["a",2]]`. `Map` is a stdlib newtype
+  whose rule lives only in the `pack` functions of map-py, map-r, map-cpp and
+  map-rust. `Set` has the same gap: `[2,1,2]` keeps its duplicate in a command
+  that runs no pool. Running such a command in a pool does not close it, since
+  a program may import no instance. Open: let a type declare its wire form's
+  rule (unique keys, sorted set) so the runtime applies it, and which equality
+  decides that two keys repeat (NaN, `-0.0`).

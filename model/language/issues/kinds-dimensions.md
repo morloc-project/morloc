@@ -323,6 +323,10 @@
   name a Table's column count. A size of a row written out or named by an
   alias is reduced and checked (types/vector-size-argument). Open: refuse
   (as now), or bind `Size r` from a Table argument's columns. Deferred 2026-12-06 as above.
+- **A top-level or `where` name bound to a literal is not a known length.**
+  [reproduced, 2026-12-26] Violates DIM-10. With `three = 3`,
+  `f :: Matrix 2 2 Real -> Matrix 3 4 Real; f m = zeros2 three 4` is
+  refused; a `let` builds [reproduced by review].
 - [reproduced, 2026-12-26] Violates DIM-10 (a label argument that is the
   enclosing signature's own label is known). With `f` and `g` both `Vector n
   Real -> d@Int -> Vector (n * d + d) Real` and `f` sourced, `g a d = f a d`

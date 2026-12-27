@@ -76,3 +76,15 @@ the input (DIM-3's data level). An exported term with a condition that no
 such check covers is not a command: the build warns, naming it and the
 condition, and builds the other commands, which may call it. Giving it an
 action or a `@parse` argument is a type error.
+
+### TAB-8 An empty table and an all-null column are tables like any other
+Intent: proposed
+Tests: spec-tab-8-1
+Code: conforms 2026-12-26
+
+A table of no rows keeps its declared columns, however it came to be empty: a
+slice, an empty chunk, or the JSON `[]`, which names no columns and so holds
+none that are missing. A column whose library gives it a type with only nulls
+in it takes the declared column type; a null in it is still refused where that
+type is not optional. A command that runs no pool prints a table in every
+format one with a pool does.

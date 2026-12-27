@@ -646,6 +646,7 @@ const ENVELOPE: usize = 4096;
 /// The MCP `result` object for a JSON value: compact text, mirrored into
 /// `structuredContent` when it is an object. Only an object is parsed.
 fn tool_result_object(result_json: &str) -> Result<Value, String> {
+    let result_json: &str = &signed_zeros(result_json);
     let object = result_json.trim_start().starts_with('{');
     let size = json_body_len(result_json)
         + if object { result_json.len() } else { 0 }
@@ -667,6 +668,37 @@ fn tool_result_object(result_json: &str) -> Result<Value, String> {
     }
     result.insert("isError".into(), Value::Bool(false));
     Ok(Value::Object(result))
+}
+
+/// `json` with each number `-0`, which is how a negative zero Real is
+/// written, as `-0.0`: read as an integer, `-0` loses its sign.
+fn signed_zeros(json: &str) -> std::borrow::Cow<'_, str> {
+    if !json.contains("-0") {
+        return json.into();
+    }
+    let b = json.as_bytes();
+    let mut out = String::with_capacity(json.len() + 16);
+    let (mut quoted, mut copied, mut i) = (false, 0, 0);
+    while i < b.len() {
+        match b[i] {
+            b'\\' if quoted => i += 1,
+            b'"' => quoted = !quoted,
+            b'-' if !quoted
+                && b.get(i + 1) == Some(&b'0')
+                && (i == 0 || !matches!(b[i - 1], b'e' | b'E'))
+                && !matches!(b.get(i + 2), Some(b'.' | b'e' | b'E' | b'0'..=b'9')) =>
+            {
+                out.push_str(&json[copied..i + 2]);
+                out.push_str(".0");
+                copied = i + 2;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push_str(&json[copied..]);
+    out.into()
 }
 
 /// `json` as serde_json writes it after reading it: no whitespace outside
@@ -2878,6 +2910,20 @@ mod tests {
         let deep = format!("{}1{}", "[".repeat(400), "]".repeat(400));
         let r = tool_result_object(&deep).unwrap();
         assert_eq!(r["content"][0]["text"], deep);
+    }
+
+    #[test]
+    fn a_negative_zero_keeps_its_sign() {
+        for (json, want) in [
+            ("-0", "-0.0"),
+            ("[-0, 0,-0.0,1e-0,-0.5,\"-0\",\"\\\"-0\"]", "[-0.0,0,-0.0,1e-0,-0.5,\"-0\",\"\\\"-0\"]"),
+            ("{\"a\":-0,\"-0\":[-0]}", "{\"a\":-0.0,\"-0\":[-0.0]}"),
+        ] {
+            let r = tool_result_object(json).unwrap();
+            assert_eq!(r["content"][0]["text"], want);
+        }
+        let r = tool_result_object("{\"a\":-0}").unwrap();
+        assert_eq!(r["structuredContent"].to_string(), "{\"a\":-0.0}");
     }
 
     fn text_by_tree(json: &str) -> String {

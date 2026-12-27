@@ -1,0 +1,83 @@
+-- SRC-11: each sourced R file keeps its own names. `a.R` and `b.R` define the
+-- same functions, a same-named helper, operator and counter; `classes.R`
+-- defines S3, S4 and reference classes whose methods call the file's own
+-- functions; `nest.R` loads further files both ways, which share its names; a
+-- fold starts from an object of a class whose methods change the file.
+module main (helpers, ops, state, classes, nested, folded, builtin, arith, missing)
+
+import root-py
+import root-r
+
+source R from "a.R" ("name" as nameA, "%+%" as plusA, "size" as sizeA, "bump" as bumpA)
+source R from "b.R" ("name" as nameB, "%+%" as plusB, "size" as sizeB, "bump" as bumpB)
+source R from "b.R" ("absent")
+source R from "classes.R" ("s3", "s4", "generic", "ref", "shown", "money", "batches", "tally", "step", "join", "result")
+source R from "nest.R" ("names_seen" as namesSeen)
+source R ("toupper" as upper)
+
+nameA :: Str -> Str
+nameB :: Str -> Str
+plusA :: Str -> Str -> Str
+plusB :: Str -> Str -> Str
+sizeA :: Str -> Int
+sizeB :: Str -> Int
+bumpA :: Int -> <IO> Int
+bumpB :: Int -> <IO> Int
+absent :: Int -> Int
+s3 :: Int -> Str
+s4 :: Int -> Str
+generic :: Int -> Str
+ref :: Int -> Str
+shown :: Int -> Str
+namesSeen :: Int -> [Str]
+upper :: Str -> Str
+money :: Int -> Str
+
+type Tally
+type R => Tally = "Tally"
+batches :: Int -> ([Int] -> <IO> ()) -> <IO> ()
+tally :: Tally
+step :: Tally -> [Int] -> Tally
+join :: Tally -> Tally -> Tally
+result :: Tally -> Str
+
+--' One helper per file
+helpers :: Str -> [Str]
+helpers x = [nameA x, nameB x, nameA x]
+
+--' One operator per file
+ops :: Str -> Str -> [Str]
+ops x y = [plusA x y, plusB x y]
+
+--' One counter per file
+state :: Int -> <IO> [Int]
+state n = do
+  a <- bumpA n
+  b <- bumpB n
+  c <- bumpA n
+  [a, b, c, sizeA "abc", sizeB "abc"]
+
+--' The class systems
+classes :: Int -> [Str]
+classes n = [s3 n, s4 n, generic n, ref n, shown n, money n]
+
+--' Files a file loads
+nested :: Int -> [Str]
+nested n = namesSeen n
+
+--' Batches
+--' @render -s/--show=result @fold=step @init=tally @combine=join
+folded :: Int -> <IO> (Collect Int)
+folded n = @collect (batches n)
+
+--' A function of R itself
+builtin :: Str -> Str
+builtin x = upper x
+
+--' Operators of R itself
+arith :: Real -> Real -> Real
+arith x y = x ** y + y
+
+--' A name its file does not define
+missing :: Int -> Int
+missing n = absent n

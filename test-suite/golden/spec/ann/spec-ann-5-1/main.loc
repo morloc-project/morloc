@@ -1,0 +1,27 @@
+-- A cached call misses when a file sourced by any pool of the program
+-- changes (ANN-5), whichever language makes the call: `direct` caches a
+-- call from the C++ pool to Python, `inner` caches a C++ function that
+-- calls Python, and `passed` hands a Python function to a cached C++ one.
+module main (direct, inner, passed)
+
+import root-py
+import root-cpp
+
+source Py from "price.py" ("price")
+source Cpp from "lib.hpp" ("cadd", "capply")
+
+price :: Int -> Int
+cadd :: Int -> Int -> Int
+capply :: (Int -> Int) -> Int -> Int
+
+direct :: Int -> Int
+direct x = cadd (c@price x) 1
+
+cost :: Int -> Int
+cost x = cadd (price x) 1000
+
+inner :: Int -> Int
+inner x = c@cost x
+
+passed :: Int -> Int
+passed x = c@capply price x

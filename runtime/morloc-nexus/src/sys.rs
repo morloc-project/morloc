@@ -56,6 +56,7 @@ extern "C" {
         errmsg: *mut *mut c_char,
     ) -> *mut u8;
     pub fn make_standard_data_packet(relptr: isize, schema: *const CSchema) -> *mut u8;
+    pub fn make_arrow_data_packet(relptr: isize, schema: *const CSchema) -> *mut u8;
     pub fn mlc_close(handle: i64, errmsg: *mut *mut c_char) -> i32;
     pub fn mlc_ifile_walk(
         handle: i64,

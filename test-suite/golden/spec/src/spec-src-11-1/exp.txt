@@ -1,0 +1,10 @@
+["a:x","file b:x","a:x"]
+["x a y","x b y"]
+[2,102,4,5,10]
+["<5>","<10>","<mark>","<7>","<5>","10 <<>"]
+["one sees nest","two sees nest","nest"]
+<20> in 4 steps, from 0
+"ABC"
+11
+redefines R's operator '+'
+'b.R' defines no 'absent'

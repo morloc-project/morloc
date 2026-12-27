@@ -55,3 +55,23 @@ belong to are in /work/plans/gadt/type-audit.md.
   `generalTypeToSerialAST` refuses before `checkComparable` runs
   (Nexus.hs, the comparability check). A shared builder's policy pre-empts
   the caller's better diagnosis (DIAG-1).
+- **Matching on a constructor literal fails when the part folded away is in
+  another language.** [reproduced, 2026-12-26] Violates DIAG-1. Two forms,
+  probably one cause: the language is chosen before the match is folded
+  [speculative].
+
+  An unread field: `count | (Item _ n) = inc n | Missing = 0` and
+  `f x = count (Item (label x) x)`, with `inc` from Python and `label` from R:
+  "Morloc.hs:324: the manifold of root 1 is built in r but its tree is
+  realized in py".
+
+  A dead arm: `f a = match Dt | (Ci n) = (n, label a) | Dt = mkR a`, with
+  `label` from Rust and `mkR` from R: "Realize.hs:701: a pool tree's manifold
+  cannot be placed in rust, where it is built; it can be placed in [ r ]".
+
+  The same message, cause not traced [reproduced, 2026-12-26]:
+  `/work/tests/sumtypes/10-polyglot-taxonomy/core`,
+  `morloc make -o prog-r main-r.loc`, located at `test = suite runTests` in
+  `taxonomy/test.loc:9`: "Realize.hs:701: a pool tree's manifold cannot be
+  placed in r, where it is built; it can be placed in [ py ]". The Python and
+  C++ variants of the program build.

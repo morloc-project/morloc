@@ -1334,13 +1334,47 @@ static PyObject* pybinding__register_class(PyObject* self, PyObject* args) {
     Py_RETURN_NONE;
 }
 
+// Raise what is wrong with the names a dict gives a record (WIRE-17).
+static void py_names_error(py_keyset_t* ks, PyObject* obj) {
+    size_t n = (size_t)PyDict_Size(obj);
+    const char** names = (const char**)calloc(n ? n : 1, sizeof(char*));
+    if (names == NULL) { PyErr_NoMemory(); return; }
+    PyObject* key;
+    PyObject* value;
+    Py_ssize_t pos = 0;
+    size_t i = 0;
+    while (i < n && PyDict_Next(obj, &pos, &key, &value)) {
+        names[i] = PyUnicode_Check(key) ? PyUnicode_AsUTF8(key) : NULL;
+        if (names[i] == NULL) {
+            free(names);
+            if (!PyErr_Occurred()) {
+                PyErr_Format(PyExc_TypeError, "a record's keys are strings, not %s", Py_TYPE(key)->tp_name);
+            }
+            return;
+        }
+        i++;
+    }
+    char* problem = mlc_record_names_problem(ks->schema, names, i);
+    free(names);
+    PyErr_SetString(PyExc_TypeError, problem ? problem : "the record changed while it was being written");
+    free(problem);
+}
+
 // A record field's value, borrowed, from a dict or an instance of the
 // record's generated class (GEN-11), or NULL with a Python error set when
-// the field is missing.
-static PyObject* py_set_field(py_keyset_t* ks, PyObject* obj, size_t i) {
+// the field is missing. A dict may leave out an optional field (WIRE-17);
+// `found` counts the fields it gives.
+static PyObject* py_set_field(py_keyset_t* ks, PyObject* obj, size_t i, Py_ssize_t* found) {
     PyObject* value = NULL;
     if (ks->cls == NULL) {
         value = PyDict_GetItemWithError(obj, ks->keys[i]);
+        if (value != NULL) {
+            ++*found;
+        } else if (!PyErr_Occurred()) {
+            if (ks->schema->parameters[i]->type == MORLOC_OPTIONAL) return Py_None;
+            py_names_error(ks, obj);
+        }
+        return value;
     } else if (ks->kind == 0) {
         value = *(PyObject**)((char*)obj + ks->offsets[i]);
     } else {
@@ -1824,10 +1858,15 @@ static int py_size_step(py_walk_t* w, const Schema* schema, PyObject* obj, size_
             if (ks == NULL) return -1;
             if (py_check_record(ks, schema, obj) != 0) goto error;
             w->total += (ssize_t)schema->width;
+            Py_ssize_t found = 0;
             for (size_t i = 0; i < schema->size; ++i) {
-                PyObject* value = py_set_field(ks, obj, i);
+                PyObject* value = py_set_field(ks, obj, i, &found);
                 if (value == NULL) return -1;
                 if (py_size_child(w, schema->parameters[i], value, 1) != 0) return -1;
+            }
+            if (ks->cls == NULL && PyDict_Size(obj) != found) {
+                py_names_error(ks, obj);
+                return -1;
             }
             return 0;
         }
@@ -2340,12 +2379,17 @@ static int py_write_step(py_walk_t* w, const Schema* schema, void* dest, PyObjec
                 py_keyset_t* ks = py_record_set(w, schema);
                 if (ks == NULL) goto error;
                 if (py_check_record(ks, schema, obj) != 0) goto error;
+                Py_ssize_t found = 0;
                 for (size_t i = 0; i < schema->size; ++i) {
-                    PyObject* value = py_set_field(ks, obj, i);
+                    PyObject* value = py_set_field(ks, obj, i, &found);
                     if (value == NULL) goto error;
                     if (py_write_child(w, schema->parameters[i], (char*)dest + schema->offsets[i], value) != 0) {
                         goto error;
                     }
+                }
+                if (ks->cls == NULL && PyDict_Size(obj) != found) {
+                    py_names_error(ks, obj);
+                    goto error;
                 }
             }
             break;

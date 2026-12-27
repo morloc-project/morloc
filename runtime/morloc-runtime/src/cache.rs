@@ -2,7 +2,7 @@
 //! Replaces cache.c.
 
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use morloc_runtime_types::publish_once::PublishOnce;
@@ -322,6 +322,58 @@ pub(crate) unsafe fn morloc_cache_lookup(
     read_and_validate_cache_file(filename, size_out, errmsg)
 }
 
+fn c_path(path: &CStr) -> &Path {
+    use std::os::unix::ffi::OsStrExt;
+    Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()))
+}
+
+fn content_file_defect(path: &CStr) -> Result<Option<String>, std::io::Error> {
+    use morloc_runtime_types::packet::{
+        frame_totals, iter_packet_metadata, read_frame_index_from_meta, METADATA_TYPE_SCHEMA_STRING,
+        PACKET_COMPRESSION_NONE, PACKET_COMPRESSION_ZSTD, PACKET_FORMAT_VOIDSTAR, PACKET_SOURCE_MESG,
+        PacketHeader,
+    };
+    use std::io::Read;
+    let mut file = std::fs::File::open(c_path(path))?;
+    let size = file.metadata()?.len();
+    let mut head = [0u8; PKT_HEADER_SIZE];
+    if size < PKT_HEADER_SIZE as u64 {
+        return Ok(Some(format!("it holds {size} bytes, less than a packet header")));
+    }
+    file.read_exact(&mut head)?;
+    let header = match PacketHeader::from_bytes(&head) {
+        Ok(h) if h.is_data() => h,
+        Ok(_) => return Ok(Some("it is not a data packet".into())),
+        Err(e) => return Ok(Some(e.to_string())),
+    };
+    // SAFETY: the header is a data packet's.
+    let data = unsafe { header.command.data };
+    if data.source != PACKET_SOURCE_MESG || data.format != PACKET_FORMAT_VOIDSTAR {
+        return Ok(Some("it does not hold its value".into()));
+    }
+    let (offset, length) = ({ header.offset } as u64, { header.length });
+    if (PKT_HEADER_SIZE as u64 + offset).checked_add(length) != Some(size) {
+        return Ok(Some(format!("it holds {size} bytes, not the length its header gives")));
+    }
+    let mut front = head.to_vec();
+    file.take(offset).read_to_end(&mut front)?;
+    let entries = (|| {
+        let schema = iter_packet_metadata(&front)?.any(|(kind, _)| kind == METADATA_TYPE_SCHEMA_STRING);
+        let frames = read_frame_index_from_meta(&front)?.map(|f| frame_totals(&f)).transpose()?;
+        Ok::<_, MorlocError>((schema, frames))
+    })();
+    Ok(match entries {
+        Err(e) => Some(e.to_string()),
+        Ok((false, _)) => Some("it has no schema".into()),
+        Ok((true, frames)) => match (data.compression, frames) {
+            (PACKET_COMPRESSION_NONE, _) => None,
+            (PACKET_COMPRESSION_ZSTD, Some((_, packed))) if packed as u64 == length => None,
+            (PACKET_COMPRESSION_ZSTD, _) => Some("its frame index is missing or does not fit".into()),
+            (other, _) => Some(format!("unknown compression {other}")),
+        },
+    })
+}
+
 /// Peek at a cache entry's on-disk packet header and decide whether it
 /// belongs to the current cache format. Returns false and unlinks the
 /// stale files if not.
@@ -329,8 +381,7 @@ pub(crate) unsafe fn morloc_cache_lookup(
 /// Cases returning false (miss + side-effect unlink):
 /// - The bytes are shorter than a packet header (corrupt).
 /// - Header claims `source=FILE, format=DATA` but the referenced
-///   content sidecar does not exist or is empty; unlink the dangling
-///   indirection and the sidecar.
+///   content sidecar is missing or damaged; unlink the indirection.
 /// - Any other data packet: the store writes only `FILE` indirections to
 ///   `DATA` sidecars. A value carried inline or by reference would be
 ///   decoded as one the program built rather than checked as data read
@@ -385,15 +436,7 @@ unsafe fn cache_entry_is_valid(
         Err(_) => { libc::unlink(indirection_filename); return false; }
     };
 
-    // Atomicity: the content sidecar must exist and be non-empty.
-    // A missing or empty file means the two-file write got
-    // interrupted between rename(2) calls. `unlink` on a missing
-    // sidecar is a no-op.
-    let mut sb: libc::stat = std::mem::zeroed();
-    let sidecar_ok =
-        libc::stat(ref_cstring.as_ptr(), &mut sb) == 0 && sb.st_size > 0;
-    if !sidecar_ok {
-        libc::unlink(ref_cstring.as_ptr());
+    if !matches!(content_file_defect(&ref_cstring), Ok(None)) {
         libc::unlink(indirection_filename);
         return false;
     }
@@ -472,9 +515,14 @@ pub(crate) unsafe fn morloc_cache_store(
     // Skip the dat write if the content-addressed file is already
     // present. Two distinct call sites returning the same value share
     // one on-disk copy.
-    let dat_already_exists = {
-        let mut sb: libc::stat = std::mem::zeroed();
-        libc::stat(dat_filename, &mut sb) == 0
+    let dat_path = CStr::from_ptr(dat_filename);
+    let dat_already_exists = match content_file_defect(dat_path) {
+        Ok(None) => true,
+        Ok(Some(why)) => {
+            eprintln!("Warning: '{}' is not a readable cache file ({why}); it is written again", c_path(dat_path).display());
+            false
+        }
+        Err(_) => false,
     };
     if !dat_already_exists {
         let packet_bytes = match build_persistence_data_packet(
@@ -902,8 +950,8 @@ pub(crate) unsafe fn build_persistence_data_packet(
     errmsg: *mut *mut c_char,
 ) -> Option<Vec<u8>> {
     use morloc_runtime_types::packet::{
-        append_metadata_entry, METADATA_TYPE_SCHEMA_STRING,
-        PACKET_COMPRESSION_NONE, PACKET_COMPRESSION_ZSTD,
+        append_metadata_entry, encode_frame_index_entry, METADATA_TYPE_FRAME_INDEX,
+        METADATA_TYPE_SCHEMA_STRING, PACKET_COMPRESSION_NONE, PACKET_COMPRESSION_ZSTD,
         PACKET_FORMAT_VOIDSTAR, PacketHeader,
     };
 
@@ -937,8 +985,8 @@ pub(crate) unsafe fn build_persistence_data_packet(
         Ok(l) => l,
         Err(e) => { set_errmsg(errmsg, &e); return None; }
     };
-    let payload = match crate::compression::compress_payload_zstd(&blob, clvl) {
-        Ok((bytes, _frames)) => bytes,
+    let (payload, frames) = match crate::compression::compress_payload_zstd(&blob, clvl) {
+        Ok(compressed) => compressed,
         Err(e) => { set_errmsg(errmsg, &e); return None; }
     };
     let compression_byte = if clvl.is_none() {
@@ -954,9 +1002,14 @@ pub(crate) unsafe fn build_persistence_data_packet(
     };
     let mut schema_body = schema_str.into_bytes();
     schema_body.push(0); // NUL-terminator matches decode_schema_entry
-    let metadata = append_metadata_entry(
+    let mut metadata = append_metadata_entry(
         &[], METADATA_TYPE_SCHEMA_STRING, &schema_body,
     );
+    if !clvl.is_none() {
+        metadata = append_metadata_entry(
+            &metadata, METADATA_TYPE_FRAME_INDEX, &encode_frame_index_entry(&frames),
+        );
+    }
     let mut header = PacketHeader::data_mesg(PACKET_FORMAT_VOIDSTAR, payload.len() as u64);
     header.offset = metadata.len() as u32;
     let hdr_bytes = header.to_bytes();
@@ -996,7 +1049,15 @@ mod hash_pointer_tests {
     fn only_a_data_file_indirection_is_a_cache_entry() {
         let dir = crate::test_support::TempDir::new("cache_entry");
         let sidecar = dir.join("value.dat");
-        std::fs::write(&sidecar, b"payload").unwrap();
+        let content = |body: &[u8]| {
+            use morloc_runtime_types::packet::*;
+            let meta = append_metadata_entry(&[], METADATA_TYPE_SCHEMA_STRING, b"i4\0");
+            let mut h = PacketHeader::data_mesg(PACKET_FORMAT_VOIDSTAR, body.len() as u64);
+            h.offset = meta.len() as u32;
+            [&h.to_bytes()[..], &meta[..], body].concat()
+        };
+        let whole = content(&7i32.to_le_bytes());
+        std::fs::write(&sidecar, &whole).unwrap();
         let side_c = CString::new(sidecar.to_str().unwrap()).unwrap();
         let schema_c = CString::new("i4").unwrap();
         let check = |fmt: u8, name: &str| unsafe {
@@ -1014,6 +1075,20 @@ mod hash_pointer_tests {
         assert_eq!(check(PACKET_FORMAT_DATA, "data.ind"), (true, true));
         assert_eq!(check(PACKET_FORMAT_TEXT, "text.ind"), (false, false));
         assert_eq!(check(PACKET_FORMAT_VOIDSTAR, "voidstar.ind"), (false, false));
+
+        let mut zstd = whole.clone();
+        zstd[morloc_runtime_types::packet::PKT_COMPRESSION_OFF] = morloc_runtime_types::packet::PACKET_COMPRESSION_ZSTD;
+        let damaged: [(&str, &[u8]); 5] = [
+            ("empty", b""),
+            ("cut", &whole[..whole.len() - 1]),
+            ("long", &[&whole[..], b"x"].concat()),
+            ("text", b"a file of more than thirty-two bytes that is no packet"),
+            ("no frame index", &zstd),
+        ];
+        for (name, bytes) in damaged {
+            std::fs::write(&sidecar, bytes).unwrap();
+            assert_eq!(check(PACKET_FORMAT_DATA, name), (false, false), "{name}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

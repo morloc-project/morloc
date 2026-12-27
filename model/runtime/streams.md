@@ -676,7 +676,7 @@ batches, and its run fails.
 
 ### SLOT-30 An indexed file opens only with a final footer
 Status: implemented
-Checked by: a_file_with_no_footer_reads_its_complete_batches_as_an_istream_only, an_index_out_of_order_is_not_trusted, index_counts_that_disagree_with_the_footer_are_not_trusted, an_ifile_refuses_permuted_counts, an_ifile_refuses_an_index_that_skips_the_first_sub_packet, an_ifile_refuses_an_index_that_skips_the_last_sub_packet, an_ifile_open_runs_the_index_walk_in_a_debug_build, a_read_refuses_a_sub_packet_whose_count_differs_from_the_index, a_writer_cannot_build_a_footer_whose_counts_disagree_with_its_total, concat_refuses_a_source_without_a_final_footer
+Checked by: a_file_with_no_footer_reads_its_complete_batches_as_an_istream_only, an_index_out_of_order_is_not_trusted, index_counts_that_disagree_with_the_footer_are_not_trusted, an_ifile_refuses_permuted_counts, an_ifile_refuses_an_index_that_skips_the_first_sub_packet, an_ifile_refuses_an_index_that_skips_the_last_sub_packet, an_ifile_open_runs_the_index_walk_in_a_debug_build, a_read_refuses_a_sub_packet_whose_count_differs_from_the_index, a_writer_cannot_build_a_footer_whose_counts_disagree_with_its_total, concat_refuses_a_source_without_a_final_footer, append_refuses_a_file_cut_inside_or_after_a_batch
 
 `@open` as an IFile needs the per-sub-packet element counts that only a
 final footer records, so it refuses a file in the temporary-footer or
@@ -695,7 +695,9 @@ write a new footer, always walk, and refuse a damaged footer or one that
 differs from the sub-packets; `@concat` also refuses a source without a
 final footer or with a FAILED one, and its footer is REPAIRED when any
 source's is, CLOSED otherwise. `@append` refuses a FAILED or REPAIRED
-file, so a repaired file is never extended into one that reads as closed. A writer refuses to write a final footer whose counts do not
+file, and one that holds anything after its header but no footer (ruled
+2026-12-26), so a file that lost data is never extended into one that reads
+as closed; it resumes a file with a temporary footer or only a header. A writer refuses to write a final footer whose counts do not
 add up or whose entries are out of order.
 
 ### SLOT-31 What an IStream reports at a temporary footer or none

@@ -1,0 +1,118 @@
+-- STRM-5, FOLD-9: a fold steps once for each batch its producer put, in
+-- order, whatever language put it: an empty batch is a step, and a batch
+-- larger than a stream buffer is one step. `sizes` puts batches of the given
+-- sizes and `words` puts lists of lists of texts, one batch empty.
+module main (sizesPC, wordsPC, sizesPRs, wordsPRs, sizesPP, wordsPP, sizesPR, wordsPR
+  , sizesRC, wordsRC, sizesRRs, wordsRRs, sizesRP, wordsRP, sizesRR, wordsRR)
+
+import root-py
+import root-r
+import root-cpp
+import root-rust
+
+source Cpp from "impl.hpp" ("sized" as sizedC, "texts" as textsC)
+source Rust from "impl.rs" ("sized" as sizedRs, "texts" as textsRs)
+source Py from "impl.py" ("sized" as sizedP, "texts" as textsP, "add_size" as addSizeP, "add_text" as addTextP, "join" as joinP, "show" as showP)
+source R from "impl.R" ("sized" as sizedR, "texts" as textsR, "add_size" as addSizeR, "add_text" as addTextR, "join" as joinR, "show" as showR)
+
+sizedC :: [Int] -> ([I64] -> <IO> ()) -> <IO> ()
+textsC :: ([[Str]] -> <IO> ()) -> <IO> ()
+sizedRs :: [Int] -> ([I64] -> <IO> ()) -> <IO> ()
+textsRs :: ([[Str]] -> <IO> ()) -> <IO> ()
+sizedP :: [Int] -> ([I64] -> <IO> ()) -> <IO> ()
+textsP :: ([[Str]] -> <IO> ()) -> <IO> ()
+sizedR :: [Int] -> ([I64] -> <IO> ()) -> <IO> ()
+textsR :: ([[Str]] -> <IO> ()) -> <IO> ()
+addSizeP :: Str -> [I64] -> Str
+addTextP :: Str -> [[Str]] -> Str
+joinP :: Str -> Str -> Str
+--' The batches the step saw
+showP :: Str -> Str
+addSizeR :: Str -> [I64] -> Str
+addTextR :: Str -> [[Str]] -> Str
+joinR :: Str -> Str -> Str
+--' The batches the step saw
+showR :: Str -> Str
+
+none :: Str
+none = ""
+
+--' Batch sizes from C++, folded in Python
+--' @render -s/--show=showP @fold=addSizeP @init=none @combine=joinP
+sizesPC :: [Int] -> <IO> (Collect I64)
+sizesPC ns = @collect (sizedC ns)
+
+--' Batches of texts from C++, folded in Python
+--' @render -s/--show=showP @fold=addTextP @init=none @combine=joinP
+wordsPC :: <IO> (Collect [Str])
+wordsPC = @collect textsC
+
+--' Batch sizes from Rust, folded in Python
+--' @render -s/--show=showP @fold=addSizeP @init=none @combine=joinP
+sizesPRs :: [Int] -> <IO> (Collect I64)
+sizesPRs ns = @collect (sizedRs ns)
+
+--' Batches of texts from Rust, folded in Python
+--' @render -s/--show=showP @fold=addTextP @init=none @combine=joinP
+wordsPRs :: <IO> (Collect [Str])
+wordsPRs = @collect textsRs
+
+--' Batch sizes from Python, folded in Python
+--' @render -s/--show=showP @fold=addSizeP @init=none @combine=joinP
+sizesPP :: [Int] -> <IO> (Collect I64)
+sizesPP ns = @collect (sizedP ns)
+
+--' Batches of texts from Python, folded in Python
+--' @render -s/--show=showP @fold=addTextP @init=none @combine=joinP
+wordsPP :: <IO> (Collect [Str])
+wordsPP = @collect textsP
+
+--' Batch sizes from R, folded in Python
+--' @render -s/--show=showP @fold=addSizeP @init=none @combine=joinP
+sizesPR :: [Int] -> <IO> (Collect I64)
+sizesPR ns = @collect (sizedR ns)
+
+--' Batches of texts from R, folded in Python
+--' @render -s/--show=showP @fold=addTextP @init=none @combine=joinP
+wordsPR :: <IO> (Collect [Str])
+wordsPR = @collect textsR
+
+--' Batch sizes from C++, folded in R
+--' @render -s/--show=showR @fold=addSizeR @init=none @combine=joinR
+sizesRC :: [Int] -> <IO> (Collect I64)
+sizesRC ns = @collect (sizedC ns)
+
+--' Batches of texts from C++, folded in R
+--' @render -s/--show=showR @fold=addTextR @init=none @combine=joinR
+wordsRC :: <IO> (Collect [Str])
+wordsRC = @collect textsC
+
+--' Batch sizes from Rust, folded in R
+--' @render -s/--show=showR @fold=addSizeR @init=none @combine=joinR
+sizesRRs :: [Int] -> <IO> (Collect I64)
+sizesRRs ns = @collect (sizedRs ns)
+
+--' Batches of texts from Rust, folded in R
+--' @render -s/--show=showR @fold=addTextR @init=none @combine=joinR
+wordsRRs :: <IO> (Collect [Str])
+wordsRRs = @collect textsRs
+
+--' Batch sizes from Python, folded in R
+--' @render -s/--show=showR @fold=addSizeR @init=none @combine=joinR
+sizesRP :: [Int] -> <IO> (Collect I64)
+sizesRP ns = @collect (sizedP ns)
+
+--' Batches of texts from Python, folded in R
+--' @render -s/--show=showR @fold=addTextR @init=none @combine=joinR
+wordsRP :: <IO> (Collect [Str])
+wordsRP = @collect textsP
+
+--' Batch sizes from R, folded in R
+--' @render -s/--show=showR @fold=addSizeR @init=none @combine=joinR
+sizesRR :: [Int] -> <IO> (Collect I64)
+sizesRR ns = @collect (sizedR ns)
+
+--' Batches of texts from R, folded in R
+--' @render -s/--show=showR @fold=addTextR @init=none @combine=joinR
+wordsRR :: <IO> (Collect [Str])
+wordsRR = @collect textsR

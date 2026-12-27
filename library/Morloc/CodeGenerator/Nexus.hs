@@ -1578,7 +1578,7 @@ isQuotedArg mSource many mshape =
     Just s
       | mSource == Just SourceFile -> False
       | many -> case s of
-          WList e -> e == WStr || underOptional e == WIFile
+          WList e -> underOptional e `elem` [WStr, WIFile]
           _ -> False
       | otherwise -> underOptional s `elem` [WStr, WIFile]
 
@@ -2029,25 +2029,28 @@ validateValueAgainstAST spelled loc env0 path ast value
           , "Got: " <> pretty (truncateForMsg (jsonGotDisplay value))
           ]
 
-  -- Records: object form. Collect every missing required field up
-  -- front so the diagnostic lists all of them at once (for a large
-  -- record, a one-by-one report would force the user through many
-  -- recompiles to discover the full set).
+  -- Records: object form. The names obey WIRE-17: a field whose type is
+  -- optional may be left out, and every name is a field. All the problems
+  -- are reported at once.
   (SerialObject _ _ _ _ fields, Aeson.Object obj) -> do
-    let missing = [k | (k, _) <- fields
+    let missing = [k | (k, t) <- fields
+                     , not (isOptional t)
                      , not (KM.member (AesonKey.fromText (unKey k)) obj)]
-    case missing of
+        unknown = [k | k <- map (Key . AesonKey.toText) (KM.keys obj)
+                     , k `notElem` map fst fields]
+        plural ks = if length ks == 1 then "" else "s"
+        problems =
+          ["is missing required key" <> plural missing <> " " <> renderKeyList missing | not (null missing)]
+            <> ["has unknown key" <> plural unknown <> " " <> renderKeyList unknown | not (null unknown)]
+    case problems of
       []  -> CM.forM_ fields $ \(k, fieldAst) ->
         case KM.lookup (AesonKey.fromText (unKey k)) obj of
           Just fv -> validateValueAgainstAST spelled loc env
                        (JsonKey (unKey k) : path) fieldAst fv
           Nothing -> return ()
-      ks  -> MM.throwRejected $ formatBlock
-        [ loc <> ": default" <> pathAt path
-            <> (if length ks == 1
-                then " is missing required key "
-                else " is missing required keys ")
-            <> pretty (renderKeyList ks) <> "."
+      _ -> MM.throwRejected $ formatBlock
+        [ loc <> ": default" <> pathAt path <> " "
+            <> pretty (MT.intercalate " and " problems) <> "."
         , "Expected: " <> pretty (expectedJsonShape ast)
         , "Got " <> pretty (jsonKind value) <> ": "
             <> pretty (truncateForMsg (jsonGotDisplay value))
@@ -2062,6 +2065,9 @@ validateValueAgainstAST spelled loc env0 path ast value
   -- Anything else is a type mismatch.
   _ -> typeMismatch loc path ast value
   where
+    isOptional (SerialOptional _ _) = True
+    isOptional _ = False
+
     env = case (serialBinder ast, env0) of
       (Just r, RecEnv m) -> RecEnv (Map.insert r (ast, env0) m)
       (Nothing, _) -> env0

@@ -7,10 +7,10 @@ Copyright   : (c) Zebulun Arendsee, 2016-2026
 License     : Apache-2.0
 Maintainer  : z@morloc.io
 
-Per-pool source fingerprint plumbing for the runtime cache. The hash
-covers the pool's emitted source text, the contents of every file the
-pool's language sources, and the contents of any files listed under the
-program YAML's @hash-include@ field. The result is
+Source fingerprint plumbing for the runtime cache. The hash covers the
+emitted source text of every pool of the program, the contents of every
+file the program sources, and the contents of any files listed under the
+program YAML's @hash-include@ field (ANN-5). The result is
 stored as a 16-character lowercase hex string in the manifest's
 @pool_hash@ slot and then exported to the running pool via
 @_MORLOC_POOL_HASH@ so it can be mixed into every cache key.
@@ -85,7 +85,9 @@ hashText t = poolHashHex (XXH.xxh64 (TE.encodeUtf8 t) 0)
 poolHashHex :: Word64 -> T.Text
 poolHashHex = T.pack . printf "%016x"
 
--- | Hash every script in @pools@, returning a per-language map. The @salt@
+-- | The hash of each pool's language. Every pool gets the same one, over all
+-- the pools: a cached call may run code of any of them, through a call into
+-- another pool or a function value it is given (ANN-5). The @salt@
 -- (a fingerprint of the resolved build parameters) and the supplied
 -- @hash-include@ paths are folded into every pool's hash. The salt makes a
 -- build-parameter change (e.g. a different Futhark backend or extra compiler
@@ -94,8 +96,12 @@ poolHashHex = T.pack . printf "%016x"
 -- another way.
 computePoolHashes :: T.Text -> [FilePath] -> (Lang -> [FilePath]) -> [Script] -> IO (Either String (Map Lang Word64))
 computePoolHashes salt includes sourcedFiles pools =
-  fmap Map.fromList . sequence <$> mapM go pools
+  fmap (program . Map.fromList) . sequence <$> mapM go pools
   where
+    program hs =
+      let text = T.concat [ML.showLangName l <> poolHashHex h | (l, h) <- Map.toAscList hs]
+       in Map.map (const (XXH.xxh64 (TE.encodeUtf8 text) 0)) hs
+
     go p = do
       sourced <- fmap concat . sequence <$> mapM filesUnder (sourcedFiles (scriptLang p))
       case sourced of

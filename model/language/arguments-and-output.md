@@ -6,14 +6,29 @@ Argument shapes, parsing, stdin, `@parse`, `@render`, output rendering. Prefix: 
 
 ### CLI-1 An argument is read by its wire type
 Intent: proposed
+Tests: spec-cli-1-1
 Code: deviates (../runtime/issues/nexus-cli.md)
 
 A number, a `Bool` or a `Str` is its argv token, verbatim. Any other type is
 inline JSON or a path to a file whose format (JSON or a morloc packet) is
 detected from its bytes, not its name; a file that is neither is an error
-naming the file. A file at an optional text
-type whose content is the token `null` is `Null`. The shape follows the wire
+naming the file. The shape follows the wire
 form, not the type's name: a type that packs to `[(a, b)]` reads as one.
+
+A `Str` read from a file or from standard input is the text itself, whatever
+it opens with, less one trailing newline (LF or CRLF); an empty file is "".
+A `?Str` is `Null` for the token `null`, the string a complete JSON string
+writes, and otherwise the text as written, so the text "null" is written
+`"null"`. This holds for a token, a file, each `@many` token, and each line
+or cell of `@form list`.
+
+A list takes a stream packet as well as a packet of the list, from a file or
+from `-`. An `IStream` takes either packet from either place, and refuses a
+file that is no packet, JSON included. Read from a pipe, a stream without a
+final footer is refused (SLOT-29).
+
+The rows of `@form list` are split by TAB or comma, decided by the first row;
+spaces never separate cells. A leading byte order mark is dropped.
 
 ### CLI-2 Argument shape is one atom per docstring field
 Intent: proposed
@@ -76,8 +91,9 @@ Intent: ruled 2026-10-15
 Tests: spec-cli-14-1
 Code: conforms 2026-10-15
 
-For a list of records the header names exactly the record's fields, in any
-order, and each column binds to the field it names. For a `Table` the
+For a list of records the header names the record's fields, in any order, and
+each column binds to the field it names. A field whose type is optional may
+have no column, and is then `Null` in every row (amended 2026-12-26). For a `Table` the
 header contains every declared column; any other column is kept as `?Str`.
 Names compare exactly. A missing, unexpected, duplicated, empty or
 NUL-holding name is an error. Arrow IPC and Parquet columns bind by name

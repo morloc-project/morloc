@@ -161,8 +161,9 @@ fn count_lf(s: &[u8]) -> usize {
 
 /// What a header must name (CLI-14).
 pub enum Expect<'s> {
-    /// Exactly these names, in any order: the fields of a record.
-    Exact(&'s [String]),
+    /// The fields of a record, in any order. A field that may be null may
+    /// be left out.
+    Fields(&'s Schema),
     /// At least these names: the declared columns of a table.
     Contains(&'s [String]),
     /// Anything: a table with no declared columns.
@@ -204,8 +205,8 @@ pub fn read_header(data: &[u8], expect: Expect<'_>) -> Result<Header, String> {
         splits.push((delim, split_header(data, start, delim)));
     }
     let chosen = match &expect {
-        Expect::Exact(want) => splits.iter().position(|(_, r)| match r {
-            Ok((names, _, _)) => same_set(names, want),
+        Expect::Fields(row) => splits.iter().position(|(_, r)| match r {
+            Ok((names, _, _)) => names_fields(names, row),
             Err(_) => false,
         }),
         Expect::Contains(want) => splits.iter().position(|(_, r)| match r {
@@ -243,9 +244,15 @@ fn split_header(data: &[u8], start: usize, delim: u8) -> Result<(Vec<String>, us
     Ok((names, tok.pos(), tok.line()))
 }
 
-fn same_set(names: &[String], want: &[String]) -> bool {
+fn names_fields(names: &[String], row: &Schema) -> bool {
+    let field: std::collections::HashSet<&String> = row.keys.iter().collect();
     let have: std::collections::HashSet<&String> = names.iter().collect();
-    names.len() == want.len() && want.iter().all(|w| have.contains(w))
+    names.iter().all(|n| field.contains(n))
+        && row
+            .keys
+            .iter()
+            .zip(crate::record_names::optional_fields(row))
+            .all(|(k, optional)| optional || have.contains(k))
 }
 
 pub fn check_names(names: &[String]) -> Result<(), String> {
@@ -297,12 +304,18 @@ fn header_mismatch(
         return e;
     }
     let want: &[String] = match expect {
-        Expect::Exact(w) | Expect::Contains(w) => w,
+        Expect::Fields(row) => &row.keys,
+        Expect::Contains(w) => w,
         Expect::Open => &[],
     };
-    let missing: Vec<&String> = want.iter().filter(|w| !names.contains(w)).collect();
+    let optional = match expect {
+        Expect::Fields(row) => crate::record_names::optional_fields(row),
+        Expect::Contains(_) | Expect::Open => vec![false; want.len()],
+    };
+    let missing: Vec<&String> =
+        want.iter().zip(&optional).filter(|(w, optional)| !**optional && !names.contains(w)).map(|(w, _)| w).collect();
     let unexpected: Vec<&String> = match expect {
-        Expect::Exact(_) => names.iter().filter(|n| !want.contains(n)).collect(),
+        Expect::Fields(_) => names.iter().filter(|n| !want.contains(n)).collect(),
         Expect::Contains(_) | Expect::Open => Vec::new(),
     };
     let mut msg = format!(
@@ -651,8 +664,8 @@ pub fn field_types(row: &Schema) -> Result<Vec<ColType>, String> {
         .collect()
 }
 
-/// For each column, the index of the record field it names. The names
-/// must be exactly the fields (CLI-14).
+/// For each column, the index of the record field it names. Only a field
+/// that may be null may have no column (CLI-14).
 pub fn field_index(names: &[String], row: &Schema) -> Result<Vec<usize>, String> {
     check_names(names)?;
     let field: std::collections::HashMap<&str, usize> =
@@ -664,10 +677,9 @@ pub fn field_index(names: &[String], row: &Schema) -> Result<Vec<usize>, String>
             None => return Err(format!("column `{}` is not a field of the record ({})", n, row.keys.join(", "))),
         }
     }
-    if idx.len() != row.keys.len() {
-        if let Some(k) = row.keys.iter().find(|k| !names.contains(k)) {
-            return Err(format!("the record field `{}` has no column", k));
-        }
+    let optional = crate::record_names::optional_fields(row);
+    if let Some((k, _)) = row.keys.iter().zip(optional).find(|(k, optional)| !optional && !names.contains(k)) {
+        return Err(format!("the record field `{}` has no column", k));
     }
     Ok(idx)
 }
@@ -676,11 +688,11 @@ pub fn field_index(names: &[String], row: &Schema) -> Result<Vec<usize>, String>
 /// the JSON array the value loader reads.
 pub fn rows_to_json(data: &[u8], row: &Schema) -> Result<String, String> {
     let types = field_types(row)?;
-    let header = read_header(data, Expect::Exact(&row.keys))?;
+    let header = read_header(data, Expect::Fields(row))?;
     let idx = field_index(&header.names, row)?;
     let ncol = header.names.len();
     let mut tok = Tokenizer::new(data, header.body, header.body_line, header.delim);
-    let mut parts: Vec<String> = vec![String::new(); ncol];
+    let mut parts: Vec<String> = vec!["null".to_string(); row.keys.len()];
     let mut out = String::with_capacity(data.len() + data.len() / 2);
     out.push('[');
     let mut first = true;
@@ -815,33 +827,48 @@ mod tests {
         assert_eq!(t.next_record().unwrap().unwrap().line, 3);
     }
 
+    fn row(schema: &str) -> Schema {
+        morloc_runtime_types::schema::parse_schema(schema).unwrap()
+    }
+
     fn names(xs: &[&str]) -> Vec<String> {
         xs.iter().map(|s| s.to_string()).collect()
     }
 
     #[test]
     fn header_picks_the_delimiter_that_names_the_fields() {
-        let want = names(&["name", "count"]);
-        let h = read_header(b"count,name\nx,1\n", Expect::Exact(&want)).unwrap();
+        let want = row("m24names5countj");
+        let h = read_header(b"count,name\nx,1\n", Expect::Fields(&want)).unwrap();
         assert_eq!(h.delim, b',');
         assert_eq!(h.names, names(&["count", "name"]));
         assert_eq!(h.body, 11);
         assert_eq!(h.body_line, 2);
-        let h = read_header(b"name\tcount\n", Expect::Exact(&want)).unwrap();
+        let h = read_header(b"name\tcount\n", Expect::Fields(&want)).unwrap();
         assert_eq!(h.delim, b'\t');
-        let h = read_header(b"\xEF\xBB\xBF\"name\",\"count\"\n", Expect::Exact(&want)).unwrap();
+        let h = read_header(b"\xEF\xBB\xBF\"name\",\"count\"\n", Expect::Fields(&want)).unwrap();
         assert_eq!(h.delim, b',');
     }
 
     #[test]
+    fn a_column_of_an_optional_field_may_be_left_out() {
+        let want = row("m34names5countj4note?s");
+        assert_eq!(read_header(b"count,name\n", Expect::Fields(&want)).unwrap().delim, b',');
+        let e = read_header(b"count,nota\n", Expect::Fields(&want)).unwrap_err();
+        assert!(e.contains("missing: `name`;") && e.contains("not a field: `nota`"), "{e}");
+        assert!(read_header(b"name,count,name\n", Expect::Fields(&want)).unwrap_err().contains("twice"));
+        assert_eq!(rows_to_json(b"count,name\n1,a\n2,b\n", &want).unwrap(),
+            "[{\"name\":\"a\",\"count\":1,\"note\":null},{\"name\":\"b\",\"count\":2,\"note\":null}]");
+    }
+
+    #[test]
     fn header_mismatch_is_an_error() {
-        let want = names(&["name", "count"]);
-        assert!(read_header(b"name\n", Expect::Exact(&want)).is_err());
-        assert!(read_header(b"name,count,extra\n", Expect::Exact(&want)).is_err());
-        assert!(read_header(b"name,Count\n", Expect::Exact(&want)).unwrap_err().contains("only in case"));
-        assert!(read_header(b"name;count\n", Expect::Exact(&want)).unwrap_err().contains("`;`"));
-        assert!(read_header(b"", Expect::Exact(&want)).is_err());
-        assert!(read_header(b"\xFF\xFEn\0", Expect::Exact(&want)).is_err());
+        let want = row("m24names5countj");
+        assert!(read_header(b"name\n", Expect::Fields(&want)).is_err());
+        assert!(read_header(b"name,count,extra\n", Expect::Fields(&want)).is_err());
+        assert!(read_header(b"name,Count\n", Expect::Fields(&want)).unwrap_err().contains("only in case"));
+        assert!(read_header(b"name;count\n", Expect::Fields(&want)).unwrap_err().contains("`;`"));
+        assert!(read_header(b"", Expect::Fields(&want)).is_err());
+        assert!(read_header(b"\xFF\xFEn\0", Expect::Fields(&want)).is_err());
         let one = names(&["name"]);
         assert!(read_header(b"name,name\n", Expect::Contains(&one)).unwrap_err().contains("twice"));
         assert!(read_header(b",name\n", Expect::Contains(&one)).unwrap_err().contains("row index"));
@@ -925,10 +952,6 @@ mod tests {
         let latin = CellType::Alphabet(row("A1%E9").alphabet_set());
         assert_eq!(p("\u{e9}", latin), Ok(Value::Symbol(0xE9)));
         assert_eq!(p(" x ", CellType::Str), Ok(Value::Str(" x ".into())));
-    }
-
-    fn row(s: &str) -> Schema {
-        crate::schema::parse_schema(s).unwrap()
     }
 
     #[test]

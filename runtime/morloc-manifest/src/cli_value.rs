@@ -92,6 +92,23 @@ pub fn symbol_token_json(tok: &str, schema: &Schema) -> Option<String> {
     Some(json_text::json_string(tok))
 }
 
+/// The JSON an argv token, a list line or a file's text stands for at a
+/// text position (CLI-1): at `Str` the text itself; at `?Str` null for
+/// `null`, the string a complete JSON string writes, and the text itself for
+/// anything else. `None` when `schema` is neither.
+pub fn text_token_json(tok: &str, schema: &Schema) -> Option<String> {
+    let optional = schema.serial_type == SerialType::Optional;
+    let s = if optional { schema.parameters.first()? } else { schema };
+    if s.serial_type != SerialType::String {
+        return None;
+    }
+    let t = tok.trim();
+    if optional && (t == "null" || (t.starts_with('"') && serde_json::from_str::<String>(t).is_ok())) {
+        return Some(t.to_string());
+    }
+    Some(json_text::json_string(tok))
+}
+
 /// A list whose elements satisfy [`is_float_scalar`].
 pub fn is_float_list(schema: &Schema) -> bool {
     schema.serial_type == SerialType::Array && schema.parameters.first().is_some_and(is_float_scalar)
@@ -220,5 +237,24 @@ mod tests {
         assert_eq!(maybe_float_special_to_json("\\-inf").as_deref(), Some("\"-inf\""));
         assert_eq!(maybe_float_special_to_json("1.5"), None);
     }
-}
 
+    /// CLI-1: `Str` is the token as written; `?Str` reads `null` and a
+    /// complete JSON string, and takes anything else as written.
+    #[test]
+    fn a_text_token_is_its_text_and_an_optional_one_may_be_null_or_quoted() {
+        let p = |s: &str| morloc_runtime_types::schema::parse_schema(s).unwrap();
+        let read = |tok: &str, s: &str| text_token_json(tok, &p(s));
+        for tok in ["null", "a b", "", "\"a\"", "-"] {
+            assert_eq!(read(tok, "s"), Some(json_text::json_string(tok)), "{tok}");
+        }
+        for (tok, want) in [
+            ("null", "null"), (" null ", "null"), ("\"null\"", "\"null\""), ("\"a\\tb\"", "\"a\\tb\""),
+            ("abc", "\"abc\""), ("", "\"\""), ("\"open", "\"\\\"open\""), ("\"a\" b", "\"\\\"a\\\" b\""),
+            ("nullable", "\"nullable\""),
+        ] {
+            assert_eq!(read(tok, "?s").as_deref(), Some(want), "{tok}");
+        }
+        assert_eq!(read("x", "i4"), None);
+        assert_eq!(read("x", "?i4"), None);
+    }
+}

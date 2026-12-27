@@ -96,3 +96,10 @@
   uses, so one nothing uses is dropped unchecked:
   `ok x = x + 1 where bad = 1 "x"` compiles. Also a local used only by another
   unused local, and an unused local inside a pattern's body.
+- **A rule for command arguments refuses a valid helper.** [reproduced,
+  2026-12-26] `hasNull xs = elem (.[0] xs) xs` at `[?Int] -> Bool`, with
+  root-py, does not build: "In main:elem, a required positional follows an
+  optional one". `elem` at `?Int` is no command, but any generic function
+  used at `?T` before a required argument is refused. `processDocstrings`
+  runs on every pool tree (Morloc.hs:433) and reaches
+  `validateOptionalOrdering` (Docstrings.hs:897) [read].

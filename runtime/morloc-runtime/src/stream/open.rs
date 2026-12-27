@@ -486,6 +486,13 @@ pub(super) fn host_append(path: &str, requested: &Arc<SchemaRoot>, opener: (u32,
             "@append: '{path}' was repaired, and extending it would hide that; `@concat` it into a new file"
         )).into());
     }
+    if parsed.unfinished {
+        return Err(MorlocError::Other(format!(
+            "@append: '{path}' has no footer, so it was cut short or its writer was killed, and what \
+             followed its last complete batch is lost. `morloc-nexus file --repair` keeps its \
+             complete batches; write the new ones to another file and join the two with `@concat`"
+        )).into());
+    }
     let walked = crate::stream_format::verified_index(path, &parsed, mmap_ptr, mmap_size)?;
     let (entries, element_count, resume_off) = (walked.entries, walked.element_count, walked.end);
     let body_start = parsed.body_start;

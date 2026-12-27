@@ -38,6 +38,9 @@ pub(crate) struct ParsedStreamFile {
     /// A footer is present but corrupt, or a final footer's index fails the
     /// checks made at open (SLOT-30); the file was read by forward scan.
     pub(crate) footer_damaged: bool,
+    /// The file is a STREAM_PACKET holding bytes after its header but no
+    /// footer: it was cut short, or its writer ended before one was written.
+    pub(crate) unfinished: bool,
     /// True iff the file is a single DATA_PACKET (the `@save` shape),
     /// false for STREAM_PACKET. DATA-packet files are self-contained
     /// and inherently complete: they have no header / footer concept,
@@ -197,6 +200,7 @@ pub(crate) fn parse_stream_file(
         element_count,
         final_footer,
         footer_damaged,
+        unfinished: !is_data_packet && !footer_damaged && footer_start.is_none() && body_start < mmap_size,
         is_data_packet,
         body_start,
         data_end,

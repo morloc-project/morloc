@@ -228,7 +228,14 @@ data LangDescriptor = LangDescriptor
     -- a language that cannot introspect its functions (R) can tag the value
     -- for later reification.
   , -- Import
-    ldImportTemplate :: !Text -- e.g. "{{namespace}} = importlib.import_module(\"{{module_path}}\")"
+    ldSourcedNameTemplate :: !Text
+    -- ^ Binds {{alias}} to what the sourced file numbered {{index}} calls
+    -- {{name}}, for a language whose sourced files each keep their own names.
+    -- Empty where a sourced name is used as it is.
+  , ldBuiltinOperators :: ![Text]
+    -- ^ With 'ldSourcedNameTemplate', the operators of the language itself:
+    -- written infix, and bound to themselves, which the pool checks.
+  , ldImportTemplate :: !Text -- e.g. "{{namespace}} = importlib.import_module(\"{{module_path}}\")"
   , -- Socket path
     ldSocketPathTemplate :: !Text -- e.g. "_mlc_socket_paths[{{socket}}]"
   , -- Resource packing for remote calls
@@ -419,6 +426,8 @@ instance Y.FromJSON LangDescriptor where
             . ins "ldPartialTemplate" (Y.String "({{bound_args}}) -> {{fn}}({{all_args}})")
             . ins "ldPassTemplate" (Y.String "{{fn}}")
             . ins "ldImportTemplate" (Y.String "")
+            . ins "ldSourcedNameTemplate" (Y.String "")
+            . ins "ldBuiltinOperators" (Y.Array mempty)
             . ins "ldSocketPathTemplate" (Y.String "")
             . ins "ldResourcePackTemplate" (Y.String "[{{mem}}, {{time}}, {{cpus}}, {{gpus}}]")
             . ins "ldReturnTemplate" (Y.String "return({{expr}})")
@@ -535,6 +544,8 @@ defaultLangDescriptor name ext =
     , ldPartialTemplate = "({{bound_args}}) -> {{fn}}({{all_args}})"
     , ldPassTemplate = "{{fn}}"
     , ldImportTemplate = ""
+    , ldSourcedNameTemplate = ""
+    , ldBuiltinOperators = []
     , ldSocketPathTemplate = ""
     , ldResourcePackTemplate = "[{{mem}}, {{time}}, {{cpus}}, {{gpus}}]"
     , ldReturnTemplate = "return({{expr}})"

@@ -156,3 +156,11 @@
   ..." with no source location (it no longer calls `error`, since
   8d05dc60c). Reached by the nested-Vector source in values.md
   (`makeN :: Int -> Vector n (Vector 2 Real)` from C++).
+- **Two pattern messages are unclear.** [reproduced by review, 2026-12-26]
+  `(Circle r h)` where `Circle` has one field says "constructor 'Circle' has
+  no field 1" (counted from 0, the field count not given), and a
+  non-exhaustive literal match says "not matched: <0 or 1 excluded>".
+- **An empty or generic eval expression gives a usage error for a hidden
+  program.** [reproduced by review, 2026-12-26] `morloc eval ""`, or an
+  expression whose type keeps a variable, answers "unexpected argument
+  '__expr__' found".

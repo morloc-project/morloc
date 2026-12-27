@@ -141,11 +141,10 @@ translate lang srcs es = do
 
   -- translate source imports
   -- The class modules load ahead of every sourced file, which may import them.
-  sourceDocs <-
-    mapM
-      (translateSource desc)
-      (nubOrdOn normalise . mapMaybe srcPath $ srcs)
-  let includeDocs = map pretty (pcLoad pyClasses) <> sourceDocs
+  let sourceFiles = zip [1 ..] (nubOrdOn normalise (mapMaybe srcPath srcs))
+      aliases = sourcedAliases desc sourceFiles srcs
+  sourceDocs <- mapM (uncurry (translateSource desc)) sourceFiles
+  let includeDocs = map pretty (pcLoad pyClasses) <> sourceDocs <> map (bindAlias desc) (Map.toList aliases)
       dataOf =
         Map.fromList
           [ (v, q)
@@ -166,7 +165,7 @@ translate lang srcs es = do
 
   reservesLocals lang desc
   -- build src name function
-  let srcNamer = qualifiedSrcName desc lib
+  let srcNamer src = fromMaybe (qualifiedSrcName desc lib src) (pretty <$> sourcedAlias aliases src)
 
   -- add language-specific preamble from registry
   registry <- gets stateLangRegistry
@@ -324,8 +323,8 @@ debugLog d = do
   verbosity <- gets stateVerbosity
   when (verbosity > 0) $ (liftIO . putDoc) d
 
-translateSource :: LangDescriptor -> Path -> MorlocMonad MDoc
-translateSource desc p = do
+translateSource :: LangDescriptor -> Int -> Path -> MorlocMonad MDoc
+translateSource desc index p = do
   MM.requireSourceFile p
   let p' = MT.stripPrefixIfPresent "./" (MT.pack p)
   if ldQualifiedImports desc
@@ -346,7 +345,34 @@ translateSource desc p = do
           ]
     else do
       let tmpl = ldImportTemplate desc
-      return . pretty $ substituteT tmpl [("path", p')]
+      return . pretty $ substituteT tmpl [("path", p'), ("index", MT.show' index)]
+
+-- | The name generated code uses for each name a sourced file gives, by the
+-- file's normalised path and that name, where the language's files keep their
+-- own names ('ldSourcedNameTemplate'). An operator is numbered, since an
+-- alias is always called as a function.
+sourcedAliases :: LangDescriptor -> [(Int, Path)] -> [Source] -> Map.Map (Path, Text) (Int, Text)
+sourcedAliases desc files srcs
+  | MT.null (ldSourcedNameTemplate desc) = Map.empty
+  | otherwise = Map.fromList (map alias (zip [1 :: Int ..] names))
+  where
+    index = Map.fromList [(normalise p, i) | (i, p) <- files]
+    names = Set.toList (Set.fromList [(i, normalise p, unSrcName (srcName s), srcOperator s) | s <- srcs, Just p <- [srcPath s], Just i <- [Map.lookup (normalise p) index]])
+    alias (k, (i, p, n, isOp))
+      | isOp && n `elem` ldBuiltinOperators desc = ((p, n), (i, n))
+      | otherwise = ((p, n), (i, ldManifoldPrefix desc <> "src" <> MT.show' i <> "_" <> if isOp then MT.show' k else n))
+
+sourcedAlias :: Map.Map (Path, Text) (Int, Text) -> Source -> Maybe Text
+sourcedAlias aliases src = do
+  p <- srcPath src
+  snd <$> Map.lookup (normalise p, unSrcName (srcName src)) aliases
+
+bindAlias :: LangDescriptor -> ((Path, Text), (Int, Text)) -> MDoc
+bindAlias desc ((_, name), (index, alias)) =
+  pretty $
+    substituteT
+      (ldSourcedNameTemplate desc)
+      [("alias", alias), ("index", MT.show' index), ("name", MT.replace "\"" "\\\"" (MT.replace "\\" "\\\\" name))]
 
 -- | Generated locals are named under the manifold prefix (Common's namers),
 -- so a language must reserve it: otherwise a sourced function could share a
@@ -467,7 +493,10 @@ genericLowerConfig desc srcNamer debugInfo traceInfo debugMode = cfg
       LowerConfig
         { lcLocalPrefix = ldManifoldPrefix desc
         , lcSrcName = srcNamer
-        , lcOperator = infixOperator
+        , lcOperator = \src l@(_, _, x) r@(_, _, y) ->
+            if MT.null (ldSourcedNameTemplate desc) || render (srcNamer src) == unSrcName (srcName src)
+              then infixOperator src l r
+              else srcNamer src <> tupled [x, y]
         , lcApplySrcGroup = \f as -> f <+> tupled as
         , lcFoldStep = \_ x -> x
         , lcFoldCombine = \_ x -> x

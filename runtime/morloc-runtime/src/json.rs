@@ -311,6 +311,7 @@ fn load_record_fields_located(
                 lx.pos += 1;
                 lx.next_container += 1;
                 let mut first = true;
+                let mut unknown: Vec<(usize, String)> = Vec::new();
                 loop {
                     lx.skip_ws();
                     if lx.peek() == Some(b'}') {
@@ -323,16 +324,24 @@ fn load_record_fields_located(
                     first = false;
                     let kpos = lx.pos_after_ws();
                     let key = lx.key()?;
-                    let i = schema.keys.iter().position(|k| *k == key).ok_or_else(|| {
-                        MorlocError::input_at(
-                            kpos,
-                            format!("{} is not a field of this record; its fields are {}", shown::quoted(&key), schema.keys.join(", ")),
-                        )
-                    })?;
+                    let Some(i) = schema.keys.iter().position(|k| *k == key) else {
+                        unknown.push((kpos, key));
+                        lx.skip_value()?;
+                        continue;
+                    };
                     if out[i].is_some() {
                         return Err(MorlocError::input_at(kpos, format!("field {} is given twice", shown::quoted(&key))));
                     }
                     out[i] = Some(load_field(lx, i)?);
+                }
+                if let Some((at, _)) = unknown.first() {
+                    let given: Vec<&str> = (0..n)
+                        .filter(|&i| out[i].is_some())
+                        .map(|i| schema.keys[i].as_str())
+                        .chain(unknown.iter().map(|(_, k)| k.as_str()))
+                        .collect();
+                    let text = crate::record_names::problem(&given, &schema.keys, |_| true).unwrap_or_default();
+                    return Err(MorlocError::input_at(*at, text));
                 }
             }
             Some(b'[') => {
@@ -952,7 +961,8 @@ struct LoadWalk<'a, 'r, 't> {
     seen: Vec<Vec<u64>>,
     /// The keys each open object-form record skipped as not its fields,
     /// under the same id as its seen set.
-    unknown: Vec<Vec<String>>,
+    /// Per seen set, the keys that are no field, and where each stands.
+    unknown: Vec<Vec<(usize, String)>>,
     free: Vec<usize>,
     /// Every block taken for a part of the value below its root. The
     /// loader cannot size its result before parsing it, so it builds the
@@ -964,6 +974,18 @@ struct LoadWalk<'a, 'r, 't> {
 impl<'a, 'r, 't> LoadWalk<'a, 'r, 't> {
     fn new(res: &'a crate::recur::Resolver<'r>, lx: &'a mut Lexer<'t>) -> Self {
         LoadWalk { res, lx, seen: Vec::new(), unknown: Vec::new(), free: Vec::new(), parts: Vec::new() }
+    }
+
+    /// Why the keys read into set `id` cannot name the fields of `schema`.
+    fn names_problem(&self, schema: &'r Schema, id: usize) -> String {
+        let seen = |i: usize| self.seen[id][i / 64] & (1u64 << (i % 64)) != 0;
+        let optional = |i: usize| self.res.resolve(&schema.parameters[i]).is_ok_and(|p| p.serial_type == SerialType::Optional);
+        let given: Vec<&str> = (0..schema.keys.len())
+            .filter(|&i| seen(i))
+            .map(|i| schema.keys[i].as_str())
+            .chain(self.unknown[id].iter().map(|(_, k)| k.as_str()))
+            .collect();
+        crate::record_names::problem(&given, &schema.keys, optional).unwrap_or_default()
     }
 
     /// A cleared set for a record of `n` fields.
@@ -1106,9 +1128,9 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                 // Records on the JSON wire accept two shapes:
                 //
                 //  - Object form `{"key": val, ...}`, in any member order.
-                //    Every field must be present; a missing one raises an
-                //    error. A key the record does not have is skipped; a key given
-                //    twice is an error.
+                //    The keys name the record's fields (WIRE-17): an optional
+                //    field left out is null, and a key that is no field or is
+                //    given twice is an error.
                 //
                 //  - Array form `[v0, v1, ...]`, positional. Length must equal
                 //    the field count exactly -- positional encoding has no
@@ -1174,7 +1196,7 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                     members += 1;
                     match schema.keys.iter().position(|k| *k == key) {
                         None => {
-                            self.unknown[id].push(key);
+                            self.unknown[id].push((kpos, key));
                             self.lx.skip_value()?;
                         }
                         Some(i) => {
@@ -1194,10 +1216,21 @@ impl<'a, 'r, 't> Walker<u64> for LoadWalk<'a, 'r, 't> {
                         }
                     }
                 };
-                for (i, key) in schema.keys.iter().enumerate() {
-                    if self.seen[id][i / 64] & (1u64 << (i % 64)) == 0 {
-                        return Err(MorlocError::input_at(close, missing_field(key, &self.unknown[id])));
+                let mut complete = self.unknown[id].is_empty();
+                for (i, fs) in schema.parameters.iter().enumerate() {
+                    if self.seen[id][i / 64] & (1u64 << (i % 64)) != 0 {
+                        continue;
                     }
+                    if self.res.resolve(fs)?.serial_type == SerialType::Optional {
+                        let w = unsafe { ShmWriter::new(slot.add(schema.offsets[i]), std::mem::size_of::<RelPtr>()) };
+                        w.write_val::<RelPtr>(0, RELNULL);
+                    } else {
+                        complete = false;
+                    }
+                }
+                if !complete {
+                    let at = self.unknown[id].first().map_or(close, |(pos, _)| *pos);
+                    return Err(MorlocError::input_at(at, self.names_problem(schema, id)));
                 }
                 self.free.push(id);
                 Ok(())
@@ -2014,20 +2047,6 @@ fn write_indent(w: &mut dyn Write, depth: usize) -> Result<(), MorlocError> {
 
 fn err(msg: &str) -> MorlocError { MorlocError::Serialization(msg.into()) }
 
-/// Why a record is short of `key`, naming the keys it skipped as not
-/// fields, which are usually that field misspelled.
-fn missing_field(key: &str, skipped: &[String]) -> String {
-    match skipped {
-        [] => format!("missing field '{}'", key),
-        [one] => format!("missing field '{}' (the key {} is not a field)", key, shown::quoted(one)),
-        many => format!(
-            "missing field '{}' (the keys {} are not fields)",
-            key,
-            many.iter().map(|k| shown::quoted(k)).collect::<Vec<_>>().join(", ")
-        ),
-    }
-}
-
 fn is_null(text: &str) -> bool { text.trim() == "null" }
 
 fn found(s: &str) -> String {
@@ -2697,6 +2716,30 @@ mod tests {
         let r = read_json_with_schema("{\"m\":1}", &s);
         let msg = r.err().expect("missing field must error").to_string();
         assert!(msg.contains("missing field 'n'"), "got: {}", msg);
+    }
+
+    #[test]
+    fn a_record_may_leave_out_only_its_optional_fields() {
+        let _shm = setup();
+        // {a = Int, b = ?Str, c = ?{x = Int, y = ?Int}}
+        let s = parse_schema("m31aj1b?s1c?m21xj1y?j").unwrap();
+        let read = |text: &str| {
+            let p = read_json_with_schema(text, &s).unwrap();
+            let c = crate::cschema::CSchema::from_rust(&s);
+            unsafe {
+                let mut e = std::ptr::null_mut();
+                let j = crate::json_ffi::voidstar_to_json_string(p as *const std::ffi::c_void, c, &mut e);
+                std::ffi::CStr::from_ptr(j).to_str().unwrap().to_string()
+            }
+        };
+        assert_eq!(read(r#"{"a":1}"#), r#"{"a":1,"b":null,"c":null}"#);
+        assert_eq!(read(r#"{"c":{"x":0},"a":1}"#), r#"{"a":1,"b":null,"c":{"x":0,"y":null}}"#);
+        let refused = |text: &str| read_json_with_schema(text, &s).err().expect(text).to_string();
+        assert!(refused(r#"{"b":"x"}"#).contains("missing field 'a'"));
+        assert!(refused(r#"{"a":1,"B":"x"}"#).contains("did you mean 'b'?"));
+        assert!(refused(r#"{"a":1,"c":{"x":1,"z":2}}"#).contains("'z' is not a field"));
+        assert!(refused(r#"{"a":1,"b":null,"b":null}"#).contains("given twice"));
+        assert!(refused("[1]").contains("exactly 3 items"));
     }
 
     #[test]

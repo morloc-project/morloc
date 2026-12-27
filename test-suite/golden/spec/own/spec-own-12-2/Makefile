@@ -2,7 +2,7 @@ all:
 	rm -f obs.txt *.err
 	morloc make -o nexus main.loc 2> build.err
 	python3 -c 'print([float(i) for i in range(300000)])' > xs.json
-	python3 -c 'print("\"" + "ab\u00e9" * 500000 + "\"")' > s.json
+	python3 -c 'print("ab\u00e9" * 500000)' > s.json
 	python3 -c 'print("ACGT" * 500000, end="")' > dna.txt
 	for f in lent owned twice reused; do echo "== $$f" >> obs.txt; ./nexus $$f xs.json >> obs.txt 2>> obs.err; done
 	echo "== branch" >> obs.txt

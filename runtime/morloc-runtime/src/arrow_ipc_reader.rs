@@ -1022,7 +1022,7 @@ pub(crate) fn columnar_rows_json(bytes: &[u8], row: &Schema) -> Result<Option<St
     let names: Vec<String> = file_schema.fields().iter().map(|f| f.name().clone()).collect();
     let idx = delimited::field_index(&names, row).map_err(|e| MorlocError::Other(e.replacen("line 1: ", "", 1)))?;
     let types = delimited::field_types(row).map_err(MorlocError::Other)?;
-    let mut parts: Vec<String> = vec![String::new(); row.keys.len()];
+    let mut parts: Vec<String> = vec!["null".to_string(); row.keys.len()];
     let mut out = String::from("[");
     let mut n = 0usize;
     for batch in &batches {

@@ -1192,6 +1192,9 @@ fn is_float_schema(s: &crate::schema::Schema) -> bool {
 /// JSON value, so that text never crosses into the next element or field.
 fn cell_json(text: &str, s: &crate::schema::Schema) -> Result<String, String> {
     use crate::schema::SerialType;
+    if let Some(js) = morloc_manifest::cli_value::text_token_json(text, s) {
+        return Ok(js);
+    }
     if let Some(alphabet) = morloc_manifest::cli_value::symbol_alphabet(s) {
         if text.starts_with('"') && !alphabet.alphabet_has(b'"') {
             single_json_value(text)?;
@@ -1240,21 +1243,15 @@ fn list_line_error(line_no: usize, line: &str, elem: &crate::schema::Schema) -> 
     }))
 }
 
-/// How the rows of a tuple or record `@form list` are split.
-#[derive(Clone, Copy)]
-enum RowDelim {
-    Char(u8),
-    Whitespace,
-}
-
-/// The delimiter of every row, chosen once from the first row: TAB, then
-/// comma, then whitespace, the first that splits it into one cell per
-/// field. A later row is read with the same delimiter whatever it holds.
+/// The delimiter of every row of a tuple or record `@form list`, chosen once
+/// from the first row: TAB, then comma, the first that splits it into one
+/// cell per field. A later row is read with the same delimiter whatever it
+/// holds.
 fn choose_row_delimiter(
     first: &str,
     line: usize,
     row: &crate::schema::Schema,
-) -> Result<RowDelim, MorlocError> {
+) -> Result<u8, MorlocError> {
     let arity = row.parameters.len();
     let count = |d: u8| -> usize {
         crate::delimited::Tokenizer::new(first.as_bytes(), 0, 1, d)
@@ -1263,20 +1260,17 @@ fn choose_row_delimiter(
             .flatten()
             .map_or(0, |r| r.cells.len())
     };
-    let (tabs, commas, words) = (count(b'\t'), count(b','), first.split_whitespace().count());
+    let (tabs, commas) = (count(b'\t'), count(b','));
     if tabs == arity {
-        Ok(RowDelim::Char(b'\t'))
+        Ok(b'\t')
     } else if commas == arity {
-        Ok(RowDelim::Char(b','))
-    } else if words == arity {
-        Ok(RowDelim::Whitespace)
+        Ok(b',')
     } else {
         Err(MorlocError::Other(format!(
-            "form: list: line {}: {} by TAB, {} by comma, {} by whitespace, but a row has {} {}",
+            "form: list: line {}: {} by TAB, {} by comma, but a row has {} {}",
             line,
             crate::delimited::count_cells(tabs),
             crate::delimited::count_cells(commas),
-            crate::delimited::count_cells(words),
             arity,
             field_list(row),
         )))
@@ -1356,37 +1350,25 @@ fn inline_list_parts(
         Some(i) => i,
         None => return Ok(out),
     };
-    match choose_row_delimiter(lines[first], first + 1, elem).map_err(|e| (first + 1, e))? {
-        RowDelim::Whitespace => {
-            for (i, line) in lines.iter().enumerate() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let cells: Vec<&str> = line.split_whitespace().collect();
-                out.push((i + 1, row_json(&cells, i + 1, elem).map_err(|e| (i + 1, e))?));
-            }
+    let d = choose_row_delimiter(lines[first], first + 1, elem).map_err(|e| (first + 1, e))?;
+    let mut tok = crate::delimited::Tokenizer::new(text.as_bytes(), 0, 1, d);
+    loop {
+        let at = tok.line();
+        let rec = match tok.next_record().map_err(|e| (at, MorlocError::Other(format!("form: list: {}", e))))? {
+            Some(r) => r,
+            None => break,
+        };
+        // a blank line holds no row, under every delimiter
+        if rec.cells.len() == 1
+            && !rec.cells[0].quoted
+            && String::from_utf8_lossy(&rec.cells[0].text).trim().is_empty()
+        {
+            continue;
         }
-        RowDelim::Char(d) => {
-            let mut tok = crate::delimited::Tokenizer::new(text.as_bytes(), 0, 1, d);
-            loop {
-                let at = tok.line();
-                let rec = match tok.next_record().map_err(|e| (at, MorlocError::Other(format!("form: list: {}", e))))? {
-                    Some(r) => r,
-                    None => break,
-                };
-                // a blank line holds no row, under every delimiter
-                if rec.cells.len() == 1
-                    && !rec.cells[0].quoted
-                    && String::from_utf8_lossy(&rec.cells[0].text).trim().is_empty()
-                {
-                    continue;
-                }
-                let texts: Vec<std::borrow::Cow<str>> =
-                    rec.cells.iter().map(|c| String::from_utf8_lossy(&c.text)).collect();
-                let cells: Vec<&str> = texts.iter().map(|c| c.as_ref()).collect();
-                out.push((rec.line, row_json(&cells, rec.line, elem).map_err(|e| (rec.line, e))?));
-            }
-        }
+        let texts: Vec<std::borrow::Cow<str>> =
+            rec.cells.iter().map(|c| String::from_utf8_lossy(&c.text)).collect();
+        let cells: Vec<&str> = texts.iter().map(|c| c.as_ref()).collect();
+        out.push((rec.line, row_json(&cells, rec.line, elem).map_err(|e| (rec.line, e))?));
     }
     Ok(out)
 }
@@ -1416,8 +1398,8 @@ pub(crate) unsafe fn try_list(
 /// (auto-classified, packet only, bytes hybrid, or bytes-only).
 ///
 /// Inline input is one element per line, each exactly one value. A tuple
-/// or record element may instead be given as delimited rows: TAB, comma or
-/// whitespace, decided once from the first row and never by which reading
+/// or record element may instead be given as delimited rows: TAB or comma,
+/// decided once from the first row and never by which reading
 /// typechecks. An error names the line, and the field where a cell is at
 /// fault.
 unsafe fn try_list_with_config(
@@ -1492,6 +1474,10 @@ unsafe fn try_list_with_config(
 
     // A line at a symbol position is its symbols (CLI-22), never a path.
     let symbols = morloc_manifest::cli_value::symbol_alphabet(&rs.parameters[0]);
+    let text = match text.strip_prefix('\u{feff}') {
+        Some(rest) if !symbols.is_some_and(|a| a.alphabet_has(0xef)) => rest,
+        _ => text,
+    };
     if symbols.is_some() && list_cfg.source != SourceAtom::Inline {
         set_errmsg(errmsg, &MorlocError::Other("form: list: a line of symbols is read only inline".into()));
         return ptr::null_mut();
@@ -1736,8 +1722,7 @@ fn augment_with_header_hint(
     }
     // the cells the reader takes the first row to hold
     let owned: Vec<String> = match choose_row_delimiter(first, 1, row_schema) {
-        Ok(RowDelim::Whitespace) => first.split_whitespace().map(String::from).collect(),
-        Ok(RowDelim::Char(d)) => match crate::delimited::Tokenizer::new(first.as_bytes(), 0, 1, d).next_record() {
+        Ok(d) => match crate::delimited::Tokenizer::new(first.as_bytes(), 0, 1, d).next_record() {
             Ok(Some(r)) => r.cells.iter().map(|c| String::from_utf8_lossy(&c.text).into_owned()).collect(),
             _ => return err,
         },
@@ -1954,6 +1939,71 @@ unsafe fn load_symbol_file(
     crate::json_ffi::read_json_with_schema(ptr::null_mut(), json_c.as_ptr() as *mut c_char, schema, errmsg) as *mut c_void
 }
 
+/// The value a text file stands for at `Str` or `?Str` (CLI-1): its text,
+/// less one trailing newline. Takes ownership of `data`.
+unsafe fn load_text_file(
+    data: *mut u8,
+    data_size: usize,
+    schema: *const CSchema,
+    errmsg: *mut *mut c_char,
+) -> *mut c_void {
+    let bytes: &[u8] = if data_size == 0 { &[] } else { std::slice::from_raw_parts(data, data_size) };
+    let json = std::str::from_utf8(bytes)
+        .map_err(|e| MorlocError::Other(format!("the file is not text: it is not valid UTF-8 ({e})")))
+        .map(|s| {
+            let s = s.strip_suffix("\r\n").or_else(|| s.strip_suffix('\n')).unwrap_or(s);
+            morloc_manifest::cli_value::text_token_json(s, CSchema::tree(schema)).expect("a text position")
+        });
+    if !data.is_null() {
+        libc::free(data as *mut c_void);
+    }
+    let json_c = match json.map(std::ffi::CString::new) {
+        Ok(Ok(c)) => c,
+        Ok(Err(_)) => unreachable!("a JSON string escapes NUL"),
+        Err(e) => {
+            set_errmsg(errmsg, &e);
+            return ptr::null_mut();
+        }
+    };
+    crate::json_ffi::read_json_with_schema(ptr::null_mut(), json_c.as_ptr() as *mut c_char, schema, errmsg) as *mut c_void
+}
+
+/// Load a stream packet given as a list argument, taking `data`, its bytes,
+/// which came from `path`. A regular file is read as an IStream reads it; a
+/// pipe's stream must have ended with a final footer (SLOT-29).
+unsafe fn load_stream_argument(
+    path: &str,
+    data: *mut u8,
+    data_size: usize,
+    schema: *const CSchema,
+) -> Result<*mut c_void, MorlocError> {
+    let piped = path == "-"
+        || crate::stream::is_stdin_device(path)
+        || !std::fs::metadata(path).is_ok_and(|m| m.is_file());
+    let bytes = std::slice::from_raw_parts(data, data_size);
+    let source = (|| {
+        let parsed = crate::stream_format::parse_stream_file(path, data, data_size as u64)?;
+        let requested = CSchema::converted(schema);
+        morloc_runtime_types::schema::reads_as(parsed.root.tree(), requested.schema()).map_err(|m| MorlocError::Other(format!(
+            "the stream has schema `{}`, requested {}: {m}", parsed.root.text(), requested.name(),
+        )))?;
+        if !piped {
+            return Ok(path.to_string());
+        }
+        parsed.refuse_failed(path)?;
+        if !parsed.final_footer {
+            return Err(MorlocError::Other(
+                "the stream ended without a final footer, so its writer did not finish it".into(),
+            ));
+        }
+        spool_to_temp(&mut &bytes[..], "stdin")
+    })();
+    libc::free(data as *mut c_void);
+    let requested = CSchema::converted(schema);
+    let named = || Ok(requested.name());
+    crate::stream::shared_load_stream_file_as(&source?, Some((requested.schema(), &named))).map(|p| p as *mut c_void)
+}
+
 /// Hybrid bytes form (`@form bytes`): sniff packet magic; if present,
 /// decode as a packet. Otherwise fall back to `try_bytes_only`. This is
 /// the friendly default for binary file input; the user's
@@ -2133,7 +2183,11 @@ unsafe fn load_morloc_data_file_from(
         && !schema.is_null()
         && morloc_manifest::cli_value::symbol_alphabet(CSchema::tree(schema)).is_some();
 
-    if data_size == 0 && !symbols {
+    let text = argument
+        && !schema.is_null()
+        && morloc_manifest::cli_value::text_token_json("", CSchema::tree(schema)).is_some();
+
+    if data_size == 0 && !symbols && !text {
         set_errmsg(errmsg, &MorlocError::Other("Cannot parse 0-length data".into()));
         return ptr::null_mut();
     }
@@ -2194,6 +2248,9 @@ unsafe fn load_morloc_data_file_from(
     let packet_bytes = data_size >= 32 && *(data as *const u32) == packet::PACKET_MAGIC;
     if symbols && !packet_bytes {
         return load_symbol_file(data, data_size, schema, errmsg);
+    }
+    if text && !packet_bytes {
+        return load_text_file(data, data_size, schema, errmsg);
     }
 
     // Primitive parsing rule for `Str` (and `?Str`). When the schema
@@ -2396,6 +2453,16 @@ unsafe fn load_morloc_data_file_from(
                 return ptr::null_mut();
             }
             if let Ok(header) = header {
+                if argument
+                    && header.is_stream()
+                    && !schema.is_null()
+                    && CSchema::tree(schema).serial_type == crate::schema::SerialType::Array
+                {
+                    return load_stream_argument(&path_str, data, data_size, schema).unwrap_or_else(|e| {
+                        set_errmsg(errmsg, &e);
+                        ptr::null_mut()
+                    });
+                }
                 if !header.is_data() {
                     libc::free(data as *mut c_void);
                     set_errmsg(errmsg, &MorlocError::Other(format!("Expected data packet in '{}'", path_str)));
@@ -2574,6 +2641,32 @@ unsafe fn open_stdin_stream() -> *mut libc::FILE {
     stream
 }
 
+/// The argument an `IStream` token stands for: the path of a stream or
+/// packet file, or of stdin, which the pool opens. Any other argument is
+/// `classified` unchanged.
+unsafe fn istream_source(classified: Classified, rs: &crate::schema::Schema) -> Result<Classified, MorlocError> {
+    use crate::schema::SerialType;
+    let s = if rs.serial_type == SerialType::Optional { rs.parameters.first().unwrap_or(rs) } else { rs };
+    if s.serial_type != SerialType::IStream || classified.kind == ArgSource::Inline {
+        return Ok(classified);
+    }
+    let path = if classified.kind == ArgSource::Stdin {
+        claim_stdin()?;
+        std::borrow::Cow::Borrowed("/dev/stdin")
+    } else {
+        let path = CStr::from_ptr(classified.effective).to_string_lossy();
+        if peek_packet_header_via_pread(classified.effective).is_none() {
+            return Err(MorlocError::Other(format!(
+                "'{path}' is not a morloc stream or packet file, which is all an IStream reads"
+            )));
+        }
+        path
+    };
+    let json = std::ffi::CString::new(morloc_runtime_types::json_text::json_string(&path))
+        .expect("a JSON string escapes NUL");
+    Ok(Classified { kind: ArgSource::Inline, effective: Box::leak(json.into_boxed_c_str()).as_ptr() })
+}
+
 /// Body of [`parse_cli_data_argument_singular`] for callers that already
 /// know the source classification (e.g. the `@form list` per-line
 /// dispatcher, which forces `File` mode without going through the auto
@@ -2589,6 +2682,10 @@ unsafe fn parse_cli_data_argument_classified(
     use crate::utility::read_binary_fd;
 
     let rs = CSchema::to_rust(schema);
+    let classified = match istream_source(classified, &rs) {
+        Ok(c) => c,
+        Err(e) => { set_errmsg(errmsg, &e); return ptr::null_mut(); }
+    };
     let mut err: *mut c_char = ptr::null_mut();
     let mut fd: *mut libc::FILE = ptr::null_mut();
 
@@ -3037,6 +3134,7 @@ unsafe fn parse_cli_data_argument_unrolled(
 
     // Merge into dest with precedence user > bundle > default >
     // Optional-RELNULL > error.
+    let mut missing: Vec<String> = Vec::new();
     for i in 0..n {
         let elem_dest = dest.add(rs.offsets[i]);
         let fs = &rs.parameters[i];
@@ -3048,14 +3146,15 @@ unsafe fn parse_cli_data_argument_unrolled(
             None if matches!(fs.serial_type, SerialType::Optional) => {
                 *(elem_dest as *mut shm::RelPtr) = shm::RELNULL;
             }
-            None => {
-                let key = rs.keys.get(i).map(|s| s.as_str()).unwrap_or("?");
-                set_errmsg(errmsg, &MorlocError::Other(
-                    format!("Required field '{}' is missing and has no default", key)
-                ));
-                return ptr::null_mut();
-            }
+            None => missing.push(rs.keys.get(i).map_or_else(|| "?".to_string(), |k| format!("'{}'", k))),
         }
+    }
+    if !missing.is_empty() {
+        set_errmsg(errmsg, &MorlocError::Other(match missing.as_slice() {
+            [one] => format!("Required field {} is missing and has no default", one),
+            many => format!("Required fields {} are missing and have no default", many.join(", ")),
+        }));
+        return ptr::null_mut();
     }
 
     dest
@@ -4322,6 +4421,41 @@ mod tests {
                 crate::cschema::CSchema::free(cschema);
             }
         }
+    }
+
+    /// CLI-1: the file of a `Str` argument is its text less one trailing
+    /// newline, whatever it opens with; at `?Str` it is read as a token is.
+    #[test]
+    fn a_text_argument_file_is_its_text() {
+        let _shm = crate::init_test_shm();
+        let cases: [(&str, &[u8], &str); 12] = [
+            ("s", b"", r#""""#),
+            ("s", b"\n", r#""""#),
+            ("s", b"\"quoted\"\n", r#""\"quoted\"""#),
+            ("s", b"\"a,b\",c\n", r#""\"a,b\",c""#),
+            ("s", b"null\n", r#""null""#),
+            ("s", b"a\r", r#""a\r""#),
+            ("s", b"a\r\n", r#""a""#),
+            ("s", b"a\n\n", r#""a\n""#),
+            ("?s", b"", r#""""#),
+            ("?s", b"null\n", "null"),
+            ("?s", b"\"null\"\n", r#""null""#),
+            ("?s", b"\"a\" b\n", r#""\"a\" b""#),
+        ];
+        for (schema, bytes, want) in cases {
+            let got = unsafe { load_bytes_as(bytes, schema, "x.json", true) }.unwrap();
+            let cs = crate::cschema::CSchema::from_root(&crate::test_support::root(schema));
+            let mut err: *mut c_char = ptr::null_mut();
+            unsafe {
+                let json = crate::json_ffi::voidstar_to_json_string(got, cs, &mut err);
+                assert_eq!(CStr::from_ptr(json).to_string_lossy(), want, "{schema} {:?}", String::from_utf8_lossy(bytes));
+                libc::free(json as *mut c_void);
+                let _ = shm::shfree(got as shm::AbsPtr);
+                crate::cschema::CSchema::free(cs);
+            }
+        }
+        assert!(unsafe { load_bytes_as(b"\xff\xfe", "s", "x.txt", true) }.unwrap_err().contains("UTF-8"));
+        assert!(unsafe { load_bytes_as(b"", "s", "x.txt", false) }.is_err());
     }
 
     /// Reading an argument from stdin consumes it but leaves fd 0 open:

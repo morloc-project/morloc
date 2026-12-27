@@ -20,7 +20,8 @@ lexTests :: TestTree
 lexTests =
   testGroup
     "LEX"
-    [ accept
+    [ hashEscapeTests
+    , accept
         "spec-lit-5-2"
         [r|
         module main (a, b, c)
@@ -310,6 +311,26 @@ tokensOf src = case lexMorlocUnlaid "t.loc" (T.pack src) of
 -- | The character literals a fragment lexes to.
 charsOf :: String -> Either String [Word8]
 charsOf src = (\ts -> [b | TokChar b <- ts]) <$> tokensOf src
+
+-- | What the string tokens of a fragment hold, in order.
+textsOf :: String -> Either String [T.Text]
+textsOf src = (\ts -> [t | Just t <- map text ts]) <$> tokensOf src
+  where
+    text = \case
+      TokString t -> Just t
+      TokStringStart t -> Just t
+      TokStringMid t -> Just t
+      TokStringEnd t -> Just t
+      _ -> Nothing
+
+hashEscapeTests :: TestTree
+hashEscapeTests =
+  testCase "spec-lit-5-3" $ do
+    textsOf "\"a \\#{b} c\"" @?= Right ["a #{b} c"]
+    textsOf "\"\\# # #x \\\\\"" @?= Right ["# # #x \\"]
+    textsOf "\"\\#{#{x}\\#{y}\"" @?= Right ["#{", "#{y}"]
+    textsOf "\"\"\"\n  \\#{b}\n    c #{x}\n  \"\"\"" @?= Right ["#{b}\n  c ", ""]
+    either (const (return ())) (assertFailure . show) (textsOf "\"\\q\"")
 
 charLiteralTests :: TestTree
 charLiteralTests =

@@ -1,0 +1,47 @@
+"null"
+"\"a\""
+"a b"
+--- ?Str
+null
+"null"
+"a b"
+"\"open"
+"a b"
+""
+--- files
+"\"quoted\""
+"quoted"
+"\"a,b\",c"
+"\"a,b\",c"
+"null"
+null
+"\"null\""
+"null"
+"a\n"
+"a\n"
+""
+""
+"\"quoted\""
+""
+--- lists
+["a",null,"null"]
+["a b",null,"null","x\ty",""]
+[{"a":"p","b":null},{"a":"q","b":"r, s"}]
+{"label":null,"tags":["a",null]}
+{"label":"null","tags":[]}
+--- streams
+6
+6
+6
+9
+9
+9
+6
+6
+6
+9
+9
+9
+OK
+OK
+OK

@@ -1,0 +1,79 @@
+-- WIRE-17: a record read from a form that names its fields may leave out only
+-- its optional fields, which are then Null, and names nothing else. The same
+-- holds for the command line, a file, `@load`, a table header, a Python dict
+-- and an R list.
+module main (fromPy, fromR, fromNexus, unrolled, rows, loaded, made)
+
+import root-py
+import root-r
+
+source Py from "impl.py" ("same" as samePy, "make" as makePy)
+source R from "impl.R" ("same" as sameR, "make" as makeR)
+
+record Pos where
+  line :: Int
+  col :: ?Int
+
+record Item where
+  name :: Str
+  note :: ?Str
+  at :: ?Pos
+
+--' Settings
+--' @unroll
+--' @arg --opts
+record Opts where
+  --' A size
+  --' @arg --size
+  --' @default 7
+  size :: Int
+  --' A label
+  --' @arg --label
+  --' @default null
+  label :: ?Str
+  --' A path
+  --' @arg --path
+  --' @default "d"
+  path :: Str
+
+record Row where
+  id :: Int
+  tag :: ?Str
+
+samePy :: Item -> Item
+sameR :: Item -> Item
+makePy :: Str -> Item
+makeR :: Str -> Item
+
+--' Through Python
+fromPy :: Item -> Item
+fromPy x = samePy x
+
+--' Through R
+fromR :: Item -> Item
+fromR x = sameR x
+
+--' With no pool
+fromNexus :: Item -> Item
+fromNexus x = x
+
+--' Through an unrolled record
+unrolled :: Opts -> Opts
+unrolled o = o
+
+--' Rows under a header
+rows ::
+  --' Rows
+  --' @form table
+  [Row] -> [Row]
+rows xs = xs
+
+--' A saved item
+loaded :: Str -> <IO> Item
+loaded path = do
+  Ok x <- @load path :: <IO> (Try Str Item)
+  x
+
+--' A record a dict or a list makes
+made :: Bool -> Str -> Item
+made py how = ? py = makePy how : makeR how

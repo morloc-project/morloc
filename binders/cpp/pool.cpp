@@ -1837,8 +1837,11 @@ template <typename B, typename L, typename S>
 mlc::Unit _mlc_fold_put(Schema* schema, S step, uint64_t h, const L& batch) {
     MlcSinkPut put{(int64_t)h};
     if ((int64_t)h >= 0) {
-        _mlc_write(schema, 0, batch, (int64_t)h);
-        _mlc_flush((int64_t)h);
+        char* errmsg = NULL;
+        void* voidstar = to_voidstar(schema, batch);
+        int32_t rc = mlc_put_batch((int64_t)h, voidstar, &errmsg);
+        shfree_cpp(voidstar);
+        MLC_WRITE_RESULT(rc, errmsg, "mlc_put_batch");
     } else {
         _mlc_fold_step<B>(step, h, batch, [&]() {
             char* errmsg = NULL;

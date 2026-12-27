@@ -5,7 +5,7 @@
 use clap::{Arg as ClapArg, ArgAction, ArgGroup, ArgMatches, Command as ClapCommand};
 
 use crate::dispatch::{preprocess_cli_value, ArgValue, ArmField};
-use morloc_runtime_types::schema::{Schema, SerialType};
+use morloc_runtime_types::schema::Schema;
 use morloc_manifest::{Arg as ManifestArg, Command as ManifestCommand, Manifest, Return};
 
 /// Leak a string into a `&'static str` for clap's builder API.
@@ -1090,16 +1090,17 @@ fn token_value(
         }
     }
     crate::parse_arg::note_unparsed_token(&raw);
-    ArgValue::Value(preprocess_cli_value(raw, checks, source, quoted, &label))
+    ArgValue::Value(preprocess_cli_value(raw, checks, source, quoted, value_schema(marg), &label))
 }
 
 /// The JSON list a `@many` record field's tokens stand for. A string element
 /// is taken as written; any other element must be a JSON value of its type,
 /// since a record field is read as one value and has no per-element source.
-fn many_field_json(tokens: &[String], literal: bool, cmd: &str, entry: &morloc_manifest::GroupEntry) -> String {
+fn many_field_json(tokens: &[String], literal: bool, cmd: &str, entry: &morloc_manifest::GroupEntry, field: Option<&Schema>) -> String {
+    let elem = field.and_then(|f| f.parameters.first());
     let items: Vec<String> = tokens.iter().enumerate().map(|(i, t)| {
         if literal {
-            return crate::dispatch::quoted(t);
+            return crate::dispatch::literal_json(t, elem);
         }
         let t = morloc_manifest::cli_value::maybe_float_special_to_json(t).unwrap_or_else(|| t.clone());
         if serde_json::from_str::<serde_json::Value>(&t).is_err() {
@@ -1259,11 +1260,11 @@ fn extract_values(cmd: &ManifestCommand, matches: &ArgMatches) -> Vec<ArgValue> 
                                     .unwrap_or_default();
                                 toks.iter().for_each(|t| crate::parse_arg::note_unparsed_token(t));
                                 Some(many_symbol_json(&toks, &entry.arg, field)
-                                    .unwrap_or_else(|| many_field_json(&toks, *q, &cmd.name, entry)))
+                                    .unwrap_or_else(|| many_field_json(&toks, *q, &cmd.name, entry, field)))
                             } else if from_cli {
                                 matches.get_one::<String>(&eid).cloned().map(|v| {
                                     symbol_json(&v, &entry.arg, field).unwrap_or_else(|| {
-                                        preprocess_cli_value(v, checks, *source, *q,
+                                        preprocess_cli_value(v, checks, *source, *q, field,
                                             &format!("record entry '{}'", entry.key))
                                     })
                                 })
@@ -1442,19 +1443,7 @@ fn arm_field_token(tok: &str, s: &Schema) -> String {
             return js;
         }
     }
-    let is_str = match s.serial_type {
-        SerialType::String => true,
-        SerialType::Optional => s
-            .parameters
-            .first()
-            .map_or(false, |p| p.serial_type == SerialType::String),
-        SerialType::Nil | SerialType::Bool | SerialType::Sint8 | SerialType::Sint16 | SerialType::Sint32 | SerialType::Sint64 | SerialType::Uint8 | SerialType::Uint16 | SerialType::Uint32 | SerialType::Uint64 | SerialType::Float32 | SerialType::Float64 | SerialType::Array | SerialType::Tuple | SerialType::Map | SerialType::Int | SerialType::Table | SerialType::Recur | SerialType::IFile | SerialType::OStream | SerialType::IStream | SerialType::Variant | SerialType::Enum | SerialType::Alphabet => false,
-    };
-    if is_str {
-        crate::dispatch::quoted(tok)
-    } else {
-        tok.to_string()
-    }
+    morloc_manifest::cli_value::text_token_json(tok, s).unwrap_or_else(|| tok.to_string())
 }
 
 /// The default as the command line shows and accepts it: a constructor

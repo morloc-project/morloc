@@ -931,6 +931,26 @@ pub(crate) unsafe fn mlc_flush(
     write_result(crate::stream::shared_flush_buffer(handle), errmsg)
 }
 
+/// Write the list `batch` as one element of a stream of lists, and flush it
+/// (FOLD-9).
+pub(crate) unsafe fn mlc_put_batch(
+    handle: i64,
+    batch: *const c_void,
+    errmsg: *mut *mut c_char,
+) -> i32 {
+    use crate::shm::{abs2rel, shfree, shmalloc, AbsPtr, Array};
+    clear_errmsg(errmsg);
+    let put = || {
+        let data = abs2rel(batch as AbsPtr)?;
+        let one = shmalloc(std::mem::size_of::<Array>())?;
+        *(one as *mut Array) = Array { size: 1, data };
+        let written = crate::stream::write_subpacket(handle, crate::compression::CompressionLevel::NONE, one);
+        let _ = shfree(one);
+        written.and_then(|()| crate::stream::shared_flush_buffer(handle))
+    };
+    write_result(put(), errmsg)
+}
+
 /// @tell: number of elements written to the process's @stdout OStream so far
 /// (0 if none open).
 pub(crate) unsafe fn mlc_tell(errmsg: *mut *mut c_char) -> u64 {
@@ -2103,6 +2123,11 @@ mod c_abi {
     #[no_mangle]
     pub unsafe extern "C" fn mlc_flush(handle: i64, errmsg: *mut *mut c_char) -> i32 {
         super::mlc_flush(handle, errmsg)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn mlc_put_batch(handle: i64, batch: *const c_void, errmsg: *mut *mut c_char) -> i32 {
+        super::mlc_put_batch(handle, batch, errmsg)
     }
 
     #[no_mangle]

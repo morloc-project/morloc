@@ -1,0 +1,48 @@
+-- TAB-8: a table of no rows and a column of only nulls are tables like any
+-- other, whether they come from JSON, from a slice, from one or several
+-- chunks, or pass through a command that runs no pool.
+module main (same, pick, viaLet, orThrow, slice, chunks, parts, nulls)
+
+import root-py
+import table-py
+
+source Py from "impl.py" ("empty_slice", "null_cols", "stream_slice", "stream_part")
+
+type T n = Table n {x = Int, s = Str}
+
+empty_slice :: T n -> T n
+stream_slice :: T n -> T n
+stream_part :: T n -> T n
+null_cols :: Int -> Table n {a = ?Str, b = ?Int}
+
+--' The table it is given
+same :: T n -> T n
+same t = t
+
+--' The first table or the second
+pick :: Bool -> T n -> T n -> T n
+pick b t u = ? b = t : u
+
+--' The table, through a let
+viaLet :: T n -> T n
+viaLet t = let u = t in u
+
+--' The table or an error
+orThrow :: Bool -> T n -> <IO> T n
+orThrow b t = ? b = (do t) : @throw "no table"
+
+--' An empty slice from the middle
+slice :: T n -> T n
+slice t = empty_slice t
+
+--' A chunked table holding only an empty slice
+chunks :: T n -> T n
+chunks t = stream_slice t
+
+--' A chunked table with an empty slice among its chunks
+parts :: T n -> T n
+parts t = stream_part t
+
+--' Columns the library types as Null
+nulls :: Int -> Table n {a = ?Str, b = ?Int}
+nulls n = null_cols n

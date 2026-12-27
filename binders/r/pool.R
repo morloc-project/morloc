@@ -57,13 +57,114 @@ mlc_manifold <- function(mid) {
   get(paste0(MLC_MANIFOLD_PREFIX, as.character(as.integer(mid))), envir = globalenv(), inherits = FALSE)
 }
 
-# The global names the pool reserves: the manifolds, .__morloc and
-# .__mlc_checked.
-# Their bindings are locked, so a source can only add or remove one.
-mlc_reserved_globals <- function() {
-  manifolds <- paste0("^", gsub(".", "\\.", MLC_MANIFOLD_PREFIX, fixed = TRUE), "[0-9]")
-  names <- ls(globalenv(), all.names = TRUE)
-  names[grepl(manifolds, names) | names %in% c(".__morloc", ".__mlc_checked")]
+# The names in `env` the pool reserves (SRC-6): the manifolds and the names
+# of sourced functions, .__morloc and .__mlc_checked. The global ones are
+# locked, so a source can only add or remove one.
+mlc_reserved_names <- function(env) {
+  generated <- paste0("^", gsub(".", "\\.", MLC_MANIFOLD_PREFIX, fixed = TRUE), "(src)?[0-9]")
+  names <- ls(env, all.names = TRUE)
+  names[grepl(generated, names) | names %in% c(".__morloc", ".__mlc_checked")]
+}
+
+mlc_refuse_reserved <- function(names) {
+  if (length(names) > 0L) {
+    stop("a source defines or removes a name the R pool reserves: ", paste(sort(names), collapse = ", "), call. = FALSE)
+  }
+}
+
+# The sourced files, by number: the environment each was loaded into, and its
+# path (SRC-11).
+mlc_files <- new.env(parent = emptyenv())
+
+# Load a sourced file into an environment of its own, below the global one. An
+# environment that holds .packageName is a top level: setClass, setGeneric,
+# setRefClass and library code that asks for one find the file.
+mlc_source <- function(index, path) {
+  scope <- new.env(parent = globalenv())
+  # A plain source() in the file loads into the file too.
+  scope$source <- function(file, local = FALSE, ...) {
+    where <- if (is.environment(local)) local else if (isTRUE(local)) parent.frame() else topenv(parent.frame())
+    base::source(file, local = where, ...)
+  }
+  env <- new.env(parent = scope)
+  env$.packageName <- ".GlobalEnv"
+  assign(as.character(index), list(env = env, path = path), envir = mlc_files)
+  old <- options(topLevelEnvironment = env)
+  on.exit(options(old), add = TRUE)
+  source(mlc_source_path(path), local = env, chdir = TRUE)
+  mlc_refuse_reserved(mlc_reserved_names(env))
+  mlc_register_s3(env)
+  mlc_compile_small(env)
+  invisible()
+}
+
+# Whether `name` is, for code outside every sourced file, an S3 generic.
+mlc_is_generic <- function(name) {
+  f <- get0(name, envir = globalenv(), mode = "function")
+  if (is.null(f)) return(FALSE)
+  is.primitive(f) || name %in% names(.knownS3Generics) || name %in% c("unlist", "cbind", "rbind", "as.vector", "is.unsorted", "lengths", "nchar", "rep.int", "rep_len") ||
+    (typeof(f) == "closure" && "UseMethod" %in% all.names(body(f)))
+}
+
+# Dispatch looks for a method where the generic is called and where it is
+# defined. A file's methods for a generic of base R or of a package are
+# neither when the caller is outside the file, so they are registered.
+mlc_register_s3 <- function(env) {
+  for (name in ls(env, all.names = TRUE)) {
+    dots <- gregexpr(".", name, fixed = TRUE)[[1L]]
+    for (at in dots[dots > 1L & dots < nchar(name)]) {
+      generic <- substr(name, 1L, at - 1L)
+      if (mlc_is_generic(generic) && is.function(env[[name]])) {
+        registerS3method(generic, substring(name, at + 1L), env[[name]], envir = globalenv())
+      }
+    }
+  }
+}
+
+# R compiles a small function by itself only where its environment is the
+# global one, and an interpreted one takes nearly twice as long to call. Each
+# is compiled when it is first used. `substitute` reads a binding without
+# evaluating a promise the file made.
+mlc_compile_small <- function(env) {
+  for (name in ls(env, all.names = TRUE)) {
+    if (bindingIsActive(name, env) || bindingIsLocked(name, env)) next
+    f <- eval(call("substitute", as.name(name), env))
+    if (typeof(f) == "closure" && !is.object(f) && identical(environment(f), env) && length(all.names(body(f))) < 100L) {
+      mlc_compile_on_use(name, f, env)
+    }
+  }
+}
+
+# Compiling looks up the names a function uses, its own among them, so the
+# name holds the function as written meanwhile.
+mlc_compile_on_use <- function(name, f, env) {
+  force(name); force(f); force(env)
+  delayedAssign(name, {
+    assign(name, f, envir = env)
+    compiled <- compiler::cmpfun(f, options = list(suppressAll = TRUE))
+    assign(name, compiled, envir = env)
+    compiled
+  }, assign.env = env)
+}
+
+# Bind the global name generated code uses to what a sourced file calls
+# `name`: its own, or one it can see. A name it lacks fails when first used.
+mlc_sourced <- function(alias, index, name) {
+  file <- get(as.character(index), envir = mlc_files)
+  # An operator of R itself is written infix, where a file's own is not seen.
+  if (alias == name) {
+    if (exists(name, envir = file$env, inherits = FALSE)) {
+      stop("'", file$path, "' redefines R's operator '", name, "', which a program cannot source: name the function, or write it as %op%", call. = FALSE)
+    }
+    return(invisible())
+  }
+  force(name)
+  delayedAssign(alias, {
+    if (!exists(name, envir = file$env)) stop("'", file$path, "' defines no '", name, "'", call. = FALSE)
+    get(name, envir = file$env)
+  }, assign.env = globalenv())
+  lockBinding(alias, globalenv())
+  mlc_state$aliases <- c(mlc_state$aliases, alias)
 }
 
 # AUTO include preamble start
@@ -76,8 +177,7 @@ mlc_reserved_globals <- function() {
 # forking is unsafe on macOS (fork-after-threads deadlock/abort). Deferring keeps
 # user-library threads out of the parent; each worker loads its libraries in its own process,
 # preserving per-worker thread parallelism. Held as an unevaluated function body
-# and eval'd here; source() assigns into globalenv, so sourced symbols land
-# at global scope exactly as if run at load time.
+# and eval'd here: each file loads into its own environment (SRC-11).
 .mlc_sources_fn <- function() {
 # AUTO include user-sources start
 # <<<BREAK>>>
@@ -89,6 +189,7 @@ mlc_reserved_globals <- function() {
 mlc_state <- new.env(parent = emptyenv())
 mlc_state$sources_loaded <- FALSE
 mlc_state$source_error <- NULL
+mlc_state$aliases <- character()
 
 mlc_load_user_sources <- function() {
   if (mlc_state$sources_loaded) return(invisible())
@@ -96,13 +197,10 @@ mlc_load_user_sources <- function() {
   sink(stderr(), type = "output")
   on.exit(sink(NULL, type = "output"), add = TRUE)
   tryCatch({
-    before <- mlc_reserved_globals()
+    before <- mlc_reserved_names(globalenv())
     eval(body(.mlc_sources_fn), envir = .__morloc)
-    after <- mlc_reserved_globals()
-    changed <- union(setdiff(after, before), setdiff(before, after))
-    if (length(changed) > 0) {
-      stop(paste0("a source defines or removes a name the R pool reserves: ", paste(sort(changed), collapse = ", ")))
-    }
+    after <- setdiff(mlc_reserved_names(globalenv()), mlc_state$aliases)
+    mlc_refuse_reserved(union(setdiff(after, before), setdiff(before, after)))
     mlc_state$sources_loaded <- TRUE
   }, error = function(e) {
     mlc_state$source_error <- paste("failed to load pool sources:", .mlc_message(e))
@@ -206,8 +304,17 @@ mlc_gather <- function(schema, f) {
   xs
 }
 
-# FOLD-6: a deep copy, so an environment or R6 init is never shared.
-mlc_fold_copy <- function(x) unserialize(serialize(x, NULL))
+# FOLD-6: a deep copy, so an environment or R6 init is never shared. A
+# sourced file's environment is what the global one is to other code, so a
+# copied function keeps it.
+mlc_fold_copy <- function(x) {
+  bytes <- serialize(x, NULL, refhook = function(ref) {
+    if (!is.environment(ref)) return(NULL)
+    for (index in ls(mlc_files)) if (identical(ref, mlc_files[[index]]$env)) return(index)
+    NULL
+  })
+  unserialize(bytes, refhook = function(index) mlc_files[[index]]$env)
+}
 
 # fold.md: the slots, and forked children's batches stepped from a copy of
 # init (FOLD-3), combined; an empty fold is a copy of its init.
@@ -228,9 +335,15 @@ mlc_fold <- function(schema, init, step, combine, f) {
   if (length(values) == 0L) mlc_fold_copy(init) else Reduce(function(a, b) mlc_fork_checked(morloc_mlc_fork_generation(), combine(a, b)), values)
 }
 
-# FOLD-9: the handle is a stream; its batches are stepped once the
-# producer returns.
+# FOLD-9: the schema of a list of the batches `schema` describes.
+mlc_batches_schema <- function(schema) {
+  morloc_schema_table(list(list(paste0("a", morloc_schema_text(schema)), NULL)))[[1L]]
+}
+
+# FOLD-9: the handle is a stream of batches, stepped once the producer
+# returns.
 mlc_fold_file <- function(schema, init, step, combine, f) {
+  schema <- mlc_batches_schema(schema)
   path <- morloc_mlc_tmpfile()
   o <- morloc_mlc_open_ostream(schema, path)
   tryCatch(mlc_fork_checked(morloc_mlc_fork_generation(), f(o)), finally = morloc_mlc_close(o))
@@ -240,7 +353,9 @@ mlc_fold_file <- function(schema, init, step, combine, f) {
     morloc_mlc_close(i)
     morloc_mlc_unlink_tmp(path)
   }, add = TRUE)
-  morloc_mlc_replay(schema, i, function(b) acc <<- mlc_fork_checked(morloc_mlc_fork_generation(), step(acc, b)))
+  morloc_mlc_replay(schema, i, function(bs) {
+    for (k in seq_along(bs)) acc <<- mlc_fork_checked(morloc_mlc_fork_generation(), step(acc, bs[[k]]))
+  })
   acc
 }
 
@@ -259,7 +374,7 @@ mlc_fold_put <- function(schema, step, h, batch) {
   on.exit(if (!put) morloc_mlc_sink_failed(h), add = TRUE)
   co <- morloc_mlc_fold_checkout(h)
   if (co[[1L]] == 2L) {
-    morloc_mlc_write(schema, 0L, batch, h)
+    morloc_mlc_write(mlc_batches_schema(schema), 0L, list(batch), h)
     morloc_mlc_flush(h)
   } else if (co[[1L]] == 0L) {
     morloc_mlc_side_put(h, schema, batch)
@@ -723,5 +838,5 @@ local(for (name in c(".mlc_entry", "morloc_get_value", "morloc_put_value", "morl
 })
 lockEnvironment(.__morloc, bindings = TRUE)
 # The manifolds' bindings too: a user function that assigns one fails.
-local(for (name in .__morloc$mlc_reserved_globals()) lockBinding(name, globalenv()))
+local(for (name in .__morloc$mlc_reserved_names(globalenv())) lockBinding(name, globalenv()))
 .__morloc$mlc_start()
