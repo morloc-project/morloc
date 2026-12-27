@@ -162,9 +162,15 @@
   the output if it recurs.
 
 - **"init empties the shared caches only when its settings changed" fails
-  intermittently.** [reproduced once, 2026-12-26, 0.118.0] Failed once in a
-  full unit run beside other suites ("emptied for nothing",
-  RustPoolBuildTests.hs:328), then passed seven times. Likely cause [read]:
-  the test calls `recordSettings` twice and expects one answer, but it reads
-  the process environment (`callerVars`), which PackageTests.hs:60-63 changes
-  with `setEnv` while the tests run in parallel.
+  intermittently.** [reproduced twice, 2026-12-26 and 2026-12-27; cause
+  speculative] Failed in two full unit runs ("emptied for nothing",
+  RustPoolBuildTests.hs:328): two calls of `recordSettings` in a row saw
+  different settings. Reruns, alone and in full, passed. PackageTests.hs:60-63
+  calls `setEnv` meanwhile, but only on `GIT_` names, which are not compared,
+  and 200 reads of the environment beside 18000 `setEnv` calls lost nothing.
+  Other suspect: `findTools` (ProgramBuilder/RustCache.hs) takes a compiler
+  that could not be run as one with an empty version, so one failure to start
+  `rustc` or `cc` reads as a changed setting; in an init that would silently
+  empty the cache and record the empty version. Next step: make that failure
+  an error that names the program, and have the test print both records when
+  they differ.
