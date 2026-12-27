@@ -28,19 +28,19 @@ def run(where, name, args):
 
 with concurrent.futures.ThreadPoolExecutor(6) as pool:
     WANT = {
-        k: list(pool.map(lambda x: run("nexus", k[1], args[:-1] + [x]), args[-1]))
+        k: list(pool.map(lambda x: run("pure", k[1], args[:-1] + [x]), args[-1]))
         for k, args in CASES.items() if k[1]
     }
 
 for (name, one), args in CASES.items():
-    want = WANT[name, one] if one else run("pool-py", name, args)
+    want = WANT[name, one] if one else run("in-py", name, args)
     if name != "cuts":
         print(name, json.dumps(want))
     else:
         model = [json.dumps(XS[a:b:s], separators=(",", ":")) for a, b, s in args[1]]
         print(name, len(want), "cases,", sum(w == m for w, m in zip(want, model)), "as Python slices")
     for lang in ("py", "cpp", "rust", "r"):
-        got = run("pool-" + lang, name, args)
+        got = run("in-" + lang, name, args)
         if got == want:
             print(" ", lang, "agrees")
         elif isinstance(got, str):

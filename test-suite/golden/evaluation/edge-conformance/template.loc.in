@@ -1,0 +1,23 @@
+module main (ats, cuts, pows, reads, braces)
+
+import root-@lang@
+import .cases (at, cut, readInts, brace)
+import .powers (pow)
+
+source @Lang@ from "each.@ext@" ("each")
+each :: (a -> Str) -> [a] -> [Str]
+
+ats :: [Int] -> [I64] -> [Str]
+ats xs is = each (at xs) is
+
+cuts :: [Int] -> [(I64, I64, I64)] -> [Str]
+cuts xs ks = each (cut xs) ks
+
+pows :: [(I64, I64)] -> [Str]
+pows ks = each pow ks
+
+reads :: [Str] -> [Str]
+reads ss = each readInts ss
+
+braces :: [Str] -> [Str]
+braces ss = each brace ss
