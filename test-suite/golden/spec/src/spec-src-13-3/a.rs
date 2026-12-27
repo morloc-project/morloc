@@ -5,6 +5,6 @@ pub fn place(xs: &[u8]) -> i64 {
     maps.lines().any(|l| {
         let (lo, hi) = l.split_once(' ').unwrap().0.split_once('-').unwrap();
         let inside = usize::from_str_radix(lo, 16).unwrap() <= at && at < usize::from_str_radix(hi, 16).unwrap();
-        inside && l.contains("/dev/shm/")
+        inside && (l.contains("/dev/shm/mlc-") || l.contains("/memfd:/mlc-"))
     }) as i64
 }

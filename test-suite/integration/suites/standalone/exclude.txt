@@ -5,3 +5,5 @@ spec/gen/spec-gen-7-1: reads the generated types crate
 spec/app/spec-app-3-1: one template built in four languages
 spec/eval/spec-eval-4-4: one template built in four languages
 spec/rec/spec-rec-8-6: one template built in two languages
+evaluation/edge-conformance: one template built in four languages
+evaluation/nested-getters-fuzz: writes programs in two languages and emits most unbuilt
