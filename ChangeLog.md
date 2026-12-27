@@ -2,6 +2,7 @@ Unreleased
 ----------
 
  - fix valid C++ and Rust programs failing to build with "ownership check failed"
+ - fix getters of several fields, such as `.(.0,.1.[1:])`, failing to build in Rust
 
 0.118.0 [2026-12-25]
 --------------------

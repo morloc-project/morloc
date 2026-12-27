@@ -36,6 +36,8 @@ import Data.Foldable (toList)
 import Morloc.CodeGenerator.Serial (containsFunT)
 import Morloc.CodeGenerator.Value (etaParts, isSuspension, isValue, isValueOrMaker, looksUp)
 import Morloc.CodeGenerator.EffectBoundary (declaredFun, declaredSignature)
+import Morloc.CodeGenerator.IFile (typeHeadIsIFile)
+import qualified Morloc.BaseTypes as BT
 import qualified Morloc.Data.Text as MT
 import Data.IORef (modifyIORef, newIORef, readIORef, writeIORef)
 
@@ -1411,7 +1413,11 @@ foldKnownCons = go Map.empty
                       else AnnoS g c (LetS v e1' e2')
         AnnoS _ _ (BndS w) | Just kc <- Map.lookup w env -> alias kc
         AnnoS _ _ (LetBndS w) | Just kc <- Map.lookup w env -> alias kc
-        _ -> AnnoS g c . LetS v e1' <$> go (unbind v env) e2
+        _ -> do
+          ungrouped <- splitGroup g c v e1' e2
+          case ungrouped of
+            Just e' -> go env e'
+            Nothing -> AnnoS g c . LetS v e1' <$> go (unbind v env) e2
       where
         alias kc = do
           e2' <- go (Map.insert v kc (unbind v env)) e2
@@ -1474,6 +1480,88 @@ foldKnownCons = go Map.empty
     isRef _ _ = False
 
     annOf (AnnoS _ c _) = c
+
+-- | OWN-11: a let of a getter of several fields, where every
+-- reference to the let reads one field of the tuple it would build and
+-- only reads it: each field read is bound to a getter of its own, and no
+-- tuple is built. What the getter reads, where it is no local, is bound
+-- first. Nothing where a reference may keep a field, since the
+-- whole tuple may be moved out of the local at once (OWN-5).
+splitGroup :: Indexed Type -> Indexed Lang -> EVar -> PoolTree -> PoolTree -> MorlocMonad (Maybe PoolTree)
+splitGroup (Idx gi t) c v e1 e2 = case e1 of
+  AnnoS (Idx _ out) ic (PatS (Idx fi _) fc ev (PatGet sel [] recv@(AnnoS (Idx ri recvT) rc _)))
+    | not (selectorHasBracket sel)
+    , paths@(_ : _ : _) <- ungroup sel
+    , Nothing <- patReceiver ev
+    , all ((== l) . langOfAnno) [ic, fc, rc]
+    , AppT (VarT h) args <- out
+    , ts <- tyArgs args
+    , h == BT.tuple (length paths)
+    , length ts == length paths
+    , total <- countRefs v e2
+    , total > 0
+    , not (Set.member v (boundIn e2))
+    , total == fieldReads e2 -> do
+        isIFile <- typeHeadIsIFile recvT
+        if isIFile then return Nothing else do
+          names <- mapM (\_ -> freshClosureName v) paths
+          e2' <- redirect names e2
+          (bound, r) <-
+            if isLocal recv
+              then let AnnoS _ _ x = recv in return ([], x)
+              else (\w -> ([(w, recv)], LetBndS w)) <$> freshClosureName v
+          reads' <- foldrM
+            (\(w, path, ft) body ->
+              if countRefs w body == 0 then return body else do
+                [li, xi, fi', ri'] <- mapM newIndex [gi, gi, fi, ri]
+                let getter = AnnoS (Idx xi ft) ic (PatS (Idx fi' (FunT [recvT] ft)) fc ev (PatGet (selectorOf path) [] (AnnoS (Idx ri' recvT) rc r)))
+                return (AnnoS (Idx li t) c (LetS w getter body)))
+            e2' (zip3Same names paths ts)
+          Just <$> foldrM (\(w, x) body -> (\li -> AnnoS (Idx li t) c (LetS w x body)) <$> newIndex gi) reads' bound
+  _ -> return Nothing
+  where
+    l = langOfAnno c
+    isLocal (AnnoS _ _ x) = case x of
+      BndS w -> w /= v
+      LetBndS w -> w /= v
+      _ -> False
+    isRef (AnnoS _ _ x) = case x of
+      BndS w -> w == v
+      LetBndS w -> w == v
+      _ -> False
+    -- the field a read of the tuple names, and the path past it
+    fieldRead (AnnoS _ pc (PatS _ _ ev (PatGet sel [] s)))
+      | isRef s
+      , langOfAnno pc == l
+      , Nothing <- patReceiver ev
+      , not (selectorHasBracket sel)
+      , [Left i : rest] <- ungroup sel =
+          Just (i, rest)
+    fieldRead _ = Nothing
+    one x = maybe 0 (const 1) (fieldRead x)
+    -- the reads of a field that keep nothing
+    fieldReads :: PoolTree -> Int
+    fieldReads (AnnoS _ xc x) = case x of
+      LamS _ _ -> 0
+      DoBlockS _ -> 0
+      AppS f xs
+        | Just _ <- calledHead f, AnnoS _ fc _ <- f, langOfAnno fc == l, langOfAnno xc == l -> sum (map one xs) + inner xs
+      IntrinsicS intr (s : rest)
+        | intr `elem` [IntrTagTest, IntrCtorField, IntrListElem, IntrListLenTest] -> one s + inner (s : rest)
+      _ -> getSum (foldExprS (Sum . fieldReads) x)
+    inner = sum . map fieldReads
+    redirect names e = case fieldRead e of
+      Just (i, rest) | (w : _) <- drop i names, AnnoS xg xc (PatS (Idx pf (FunT _ r)) pc ev (PatGet _ [] (AnnoS (Idx si _) sc _))) <- e ->
+        return $ case rest of
+          [] -> AnnoS xg xc (LetBndS w)
+          _ -> AnnoS xg xc (PatS (Idx pf (FunT [fieldType i] r)) pc ev (PatGet (selectorOf rest) [] (AnnoS (Idx si (fieldType i)) sc (LetBndS w))))
+      _ | AnnoS xg xc x <- e -> AnnoS xg xc <$> mapExprSM (redirect names) x
+    fieldType i = case e1 of
+      AnnoS (Idx _ (AppT _ args)) _ _ | (ft : _) <- drop i (tyArgs args) -> ft
+      AnnoS (Idx _ out) _ _ -> out
+    selectorOf = foldr step SelectorEnd
+    step (Left i) s = SelectorIdx (i, s) []
+    step (Right k) s = SelectorKey (k, s) []
 
 langOfAnno :: Indexed Lang -> Lang
 langOfAnno (Idx _ l) = l

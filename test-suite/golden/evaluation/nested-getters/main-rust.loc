@@ -1,0 +1,9 @@
+-- Nested getters, and getters of several fields, in a pool.
+module main
+  ( nested, joined, nestedStrs, ofCall, ofWhere, ofArm, deep, compared
+  , kept, keptBeside, overlapped, handle, indexed, indexedBy, indexedStr
+  , sliced
+  )
+
+import root-rust
+import .body

@@ -1,0 +1,16 @@
+nested {"screen":[3,4],"strs":["a","b"],"name":"n"}
+joined {"screen":[3,4],"strs":["a","b"],"name":"n"}
+nestedStrs [{"screen":[3,4],"strs":["a","b"],"name":"n"}]
+ofCall 2
+ofWhere {"screen":[3,4],"strs":["a","b"],"name":"n"}
+ofArm {"D":[[3,4],[5,6]]}
+deep [[["a",1],[2,"b"]]]
+compared ["a",["b","c"]]
+kept [["a","b",1]]
+keptBeside [["a","b",1]]
+overlapped [["a",["b",1]]]
+handle [{"tag":"a","size":1,"next":{"tag":"b","size":2,"next":null}}]
+indexed [[1,[5,6]]]
+indexedBy [[1,[5,6]]]
+indexedStr [["a",["b","c"]]]
+sliced [["a",["b","c"]]]

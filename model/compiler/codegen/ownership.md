@@ -310,8 +310,8 @@ EVAL-3 holds: each copy of the reader runs on its own path.
 
 ### OWN-11 A constructor or list literal built only to be matched is never built
 Intent: proposed
-Tests: spec-own-11-1, spec-own-11-2
-Code: conforms 2026-12-12
+Tests: spec-own-11-1, spec-own-11-2, spec-own-11-3
+Code: conforms 2026-12-26
 
 A constructor or list literal that a match reads gives no value two
 owners. The pool tree is rewritten before code generation, in the language
@@ -343,7 +343,13 @@ of the literal, the match and the helper:
   and is not made where it would still hold the literal. No copy is made
   for a labeled call, a helper holding a label, a staged helper, a
   mutually recursive one, a call in the helper itself, or a helper of more
-  than 64 nodes, and at most 16 per helper.
+  than 64 nodes, and at most 16 per helper;
+- a getter of several fields bound by a let builds no tuple where every read
+  of the let reads one field, only as an argument of a sourced call or the
+  subject of a match: each field read is a getter of its own, bound where
+  the tuple was, after what the getter reads. A getter with an index or a
+  slice, or on an `IFile` or a receiver with its own getter, is left as it
+  is (added 2026-12-26, tentative).
 Effects are untouched: a suspension is not split and a forced effect is
 never moved.
 

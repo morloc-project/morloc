@@ -1,0 +1,64 @@
+-- Spec OWN-11: a let of a getter of several fields that is only read field
+-- by field builds no tuple. Each export returns its value and the payloads
+-- copied.
+--
+--   readTwo      both fields read, by calls that borrow them
+--   readBeside   the source read beside them
+--   readPast     a field of a field read
+--   readNamed    the getter bound in a where
+--   keepOne      a field kept beside a read of the source
+--   keepAll      the tuple kept by a call beside a read of the source
+module main (readTwo, readBeside, readPast, readNamed, keepOne, keepAll)
+
+import root
+import root-cpp
+
+newtype Pay = Int
+type Cpp => Pay = "Pay"
+
+instance Packable Int Pay where
+  source Cpp from "pay.hpp" ("pay_pack" as pack, "pay_unpack" as unpack)
+
+source Cpp from "pay.hpp" ("mkp", "keyp", "census")
+
+mkp :: Int -> Pay
+keyp :: Pay -> Int
+census :: Int -> (Int, Int)
+
+type V = (Pay, (Pay, Pay))
+
+mk :: Int -> V
+mk n = (mkp n, (mkp (n + 1), mkp (n + 2)))
+
+both :: (Pay, Pay) -> Int
+both p = keyp (.0 p) * 10 + keyp (.1 p)
+
+keyAll :: [(Pay, Pay)] -> Int
+keyAll ps = fold (\acc p -> acc + both p) 0 ps
+
+readTwo :: Int -> (Int, Int)
+readTwo n = census (both (.(.0,.1.1) v)) where
+  v = mk n
+
+readBeside :: Int -> (Int, Int)
+readBeside n = census (both (.(.0,.1.1) v) + keyp (.0 v)) where
+  v = mk n
+
+readPast :: Int -> (Int, Int)
+readPast n = census (keyp (.1.0 p) + keyp (.0 p) + keyp (.1.1 v)) where
+  v = mk n
+  p = .(.0,.1) v
+
+readNamed :: Int -> (Int, Int)
+readNamed n = census (keyp (.1 p) * 10 + keyp (.0 p) + keyp (.1.0 v)) where
+  v = mk n
+  p = .(.1.0,.1.1) v
+
+keepOne :: Int -> (Int, Int)
+keepOne n = census (keyAll [(.0 p, mkp 1)] + keyp (.0 v) + keyp (.1 p)) where
+  v = mk n
+  p = .(.0,.1.0) v
+
+keepAll :: Int -> (Int, Int)
+keepAll n = census (keyAll [.(.0,.1.0) v] + keyp (.0 v)) where
+  v = mk n

@@ -1,0 +1,72 @@
+--' Getters of getters, and of several fields, beside reads of one value
+module body (*)
+
+import root
+
+record St where
+  screen :: (Int, Int)
+  strs :: (Str, Str)
+  name :: Str
+
+data D = D (Int, Int) [Int]
+
+record Chain where
+  tag :: Str
+  size :: Int
+  next :: ?Chain
+
+-- a field of a field, in one getter or in two
+nested :: St -> Int
+nested s = .1 (.screen s) + .0 (.screen s)
+
+joined :: St -> Int
+joined s = .screen.1 s + .screen.0 s
+
+nestedStrs :: [St] -> [[Str]]
+nestedStrs = map (\s -> [.1 (.strs s), .name s, .0 (.strs s), .1 (.strs s)])
+
+twice :: Int -> (Int, Int)
+twice k = (k, k * 10)
+
+ofCall :: Int -> Int
+ofCall n = .1 (twice n) + .0 (twice n)
+
+ofWhere :: St -> Int
+ofWhere s = .1 p + .0 p + .0 (.screen s) where
+  p = .screen s
+
+ofArm :: D -> Int
+ofArm | (D p xs) = .1 p + .0 p + length xs
+
+deep :: [((Str, Int), (Int, Str))] -> [(Str, Int)]
+deep = map (\v -> (.1 (.1 v), .1 (.0 v) + .0 (.1 v)))
+
+-- several fields, compared beside a read of the value they came from
+compared :: (Str, (Str, Str)) -> Bool
+compared v = (==) (.(.1.0,.1.1) v) (.1 v)
+
+-- several fields, kept
+kept :: [(Str, Str, Int)] -> [(Str, Str)]
+kept = map (\v -> .(.0,.1) v)
+
+keptBeside :: [(Str, Str, Int)] -> [((Str, Str), Str)]
+keptBeside = map (\v -> (.(.0,.1) v, .0 v))
+
+overlapped :: [(Str, (Str, Int))] -> [((Str, Int), Str)]
+overlapped = map (\v -> .(.1,.1.0) v)
+
+handle :: [Chain] -> [(Str, Int)]
+handle = map (\c -> .(.tag,.size) c)
+
+-- several fields, one of them past an index or a slice
+indexed :: [(Int, [Int])] -> [(Int, Int)]
+indexed = map (\v -> .(.0,.1.[0]) v)
+
+indexedBy :: [(Int, [Int])] -> [(Int, Int)]
+indexedBy = map (\v -> .(.0,.1.[.0 v]) v)
+
+indexedStr :: [(Str, [Str])] -> [(Str, Str)]
+indexedStr = map (\v -> .(.0,.1.[-1]) v)
+
+sliced :: [(Str, [Str])] -> [(Str, [Str])]
+sliced = map (\v -> .(.0,.1.[0:1]) v)

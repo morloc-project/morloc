@@ -937,7 +937,12 @@ dispatchPatCall callLang midx g pev out app = case app of
       else case patReceiver pev of
         Just ev | Just _ <- FI.evidenceMethod getterMethods ev ->
           emitPatternAccessibleCall callLang midx out ev pev steps rcvT bounds rcvE
-        _ -> structural
+        _ | null bounds -> structural
+        -- every index and slice takes its bounds as optional Int64s
+        _ -> do
+          bounds' <- wrapBounds callLang midx pev bounds
+          let Idx gi _ = g
+          return (PolyPat (Idx gi (FunT (map (const optI64T) bounds <> [rcvT]) out)) (PatGet sel bounds' rcvE))
   _ -> structural
   where
     structural = return (PolyPat g (fmap snd app))

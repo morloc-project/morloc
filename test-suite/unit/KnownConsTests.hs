@@ -10,6 +10,7 @@ import qualified Data.Text as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit
 
+import qualified Morloc.BaseTypes as BT
 import qualified Morloc.Monad as MM
 import Morloc.CodeGenerator.LambdaEval (foldKnownCons)
 import Morloc.CodeGenerator.Namespace
@@ -65,6 +66,9 @@ render (AnnoS _ _ e) = case e of
   IfS c a b -> "(if " <> unwords (map render [c, a, b]) <> ")"
   IntrinsicS i xs -> "(" <> unwords (show i : map render xs) <> ")"
   StrS s -> show s
+  LamS vs b -> "(\\" <> unwords [T.unpack v | EV v <- vs] <> " " <> render b <> ")"
+  ExeS _ -> "src"
+  PatS _ _ _ (PatGet sel _ r) -> "{" <> intercalate "," (map (concatMap (either show T.unpack)) (ungroup sel)) <> "}" <> render r
   _ -> "?"
 
 fold :: Tree -> IO String
@@ -123,4 +127,26 @@ knownConsTests =
         let p = node py (ConS (TV "P") "P" 0 [call "f" [int 1], call "f" [int 2]])
         out <- fold (letIn "p" p (node py (IntrinsicS IntrCtorField [ref "p", node py (StrS "P"), int 0])))
         assertBool out ("(f 2)" `isInfixOf` out)
+    , testCase "a getter of several fields read by field is a getter each" $ do
+        out <- fold (letIn "p" (pairOf (ref "v")) (src [at 0 (ref "p"), at 1 (ref "p")]))
+        assertBool out (not ("{a,b}" `isInfixOf` out))
+        assertBool out ("{a}v" `isInfixOf` out && "{b}v" `isInfixOf` out)
+    , testCase "a field of the getter nothing reads is not read" $ do
+        out <- fold (letIn "p" (pairOf (ref "v")) (src [at 1 (ref "p")]))
+        assertBool out ("{b}v" `isInfixOf` out && not ("{a}" `isInfixOf` out))
+    , testCase "what the getter reads is computed once" $ do
+        out <- fold (letIn "p" (pairOf (call "f" [int 1])) (src [at 0 (ref "p"), at 1 (ref "p")]))
+        length (filter (== "(f") (words out)) @?= 1
+        assertBool out (not ("{a,b}" `isInfixOf` out))
+    , testCase "a getter whose tuple or field is kept is left whole" $ do
+        unchanged (letIn "p" (pairOf (ref "v")) (src [at 0 (ref "p"), ref "p"]))
+        unchanged (letIn "p" (pairOf (ref "v")) (node py (LstS [at 0 (ref "p"), at 1 (ref "p")])))
+        unchanged (letIn "p" (pairOf (ref "v")) (node py (LamS [EV "x"] (src [at 0 (ref "p")]))))
     ]
+  where
+    pairT = AppT (VarT (BT.tuple 2)) [TyA intT, TyA intT]
+    typed t (AnnoS (Idx i _) c e) = AnnoS (Idx i t) c e
+    get t sel r = typed t (node py (PatS (Idx 1 (FunT [t] t)) (Idx 1 py) noPatEvidence (PatGet sel [] r)))
+    pairOf = get pairT (SelectorKey ("a", SelectorEnd) [("b", SelectorEnd)])
+    at i = get intT (SelectorIdx (i, SelectorEnd) [])
+    src = node py . AppS (node py (ExeS (SrcCall (Idx 1 (Source (SrcName "g") py Nothing (EV "g") Nothing [] [] False False False)))))

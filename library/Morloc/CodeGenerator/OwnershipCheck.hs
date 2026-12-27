@@ -59,8 +59,8 @@ data St = St
   deriving (Eq)
 
 -- | A part of a root: the keys that lead to it from the root, or from a
--- local whose value is no one part of the root, such as a getter of two
--- fields. The root itself is @Part Nothing []@.
+-- local whose value is no one part of the root, such as a result lent from
+-- it. The root itself is @Part Nothing []@.
 data Part = Part (Maybe Int) [PKey]
   deriving (Eq, Ord)
 
@@ -141,9 +141,6 @@ data Env = Env
   , envField :: Map.Map Int Part
   -- ^ the locals in 'envAlias' that hold an exact part of their root, and
   -- which
-  , envGroup :: Map.Map Int [Part]
-  -- ^ the locals bound to a getter of several fields, none of which holds
-  -- another, and the part each field of the tuple it builds was read from
   , envNested :: Bool
   -- ^ whether the bodies of nested manifolds are checked
   }
@@ -183,17 +180,17 @@ checkForm caps twin sm =
 -- | The violations in a top-level manifold's tree.
 checkManifold :: Bool -> SerialManifold -> [Text]
 checkManifold tagOk (SerialManifold m _ _ _ e) =
-  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkS (Env tagOk Map.empty Map.empty Map.empty Map.empty Map.empty True) start e))
+  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkS (Env tagOk Map.empty Map.empty Map.empty Map.empty True) start e))
 
 -- | 'checkManifold' over the body of native manifold @m@ alone: a manifold
 -- nested in it is checked as it is built, not its body.
 checkNativeBody :: Bool -> NativeManifold -> [Text]
 checkNativeBody tagOk (NativeManifold m _ _ e) =
-  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty Map.empty False) start e))
+  map (\v -> "manifold " <> num m <> ": " <> v) (rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty False) start e))
 
 -- | The violations in a native expression evaluated from scratch.
 checkNative :: Bool -> NativeExpr -> [Text]
-checkNative tagOk e = rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty Map.empty True) start e)
+checkNative tagOk e = rViol (walkN (Env tagOk Map.empty Map.empty Map.empty Map.empty True) start e)
 
 -- | The marks of a top-level manifold that are not at a last read (OWN-2),
 -- by 'Morloc.CodeGenerator.Liveness', where a local in @aliases@ refers into
@@ -370,10 +367,7 @@ partOf env p = partAt env (plRoot p) (placeKeys p)
 
 -- | The part of its root the given keys of a local lead to.
 partAt :: Env -> Int -> [PKey] -> Part
-partAt env i ks = case (partHeld env i, ks) of
-  (Part (Just j) [], KField (Left n) : rest)
-    | q : _ <- drop n (Map.findWithDefault [] j (envGroup env)) -> q `within` rest
-  (held, _) -> held `within` ks
+partAt env i ks = partHeld env i `within` ks
 
 -- | The part of its root a local holds: all of it, for a root.
 partHeld :: Env -> Int -> Part
@@ -382,20 +376,17 @@ partHeld env i
   | otherwise = wholeRoot
 
 -- | A native let: its right-hand side, then its body with the binding in
--- place. A take records its root as taken. A binding to a projection that
--- is not a take, whether a reference or a copy, may share storage with its
--- root (a copied @data@ value shares its arms), so reads of the local are
--- reads of the root. Binding an index rebinds it, so what happened to an
--- earlier binding of it no longer matters.
+-- place. A take records its root as taken. Reads of a let that refers into
+-- a value are reads of the value; a copy is a value of its own, since a
+-- take leaves an arm that has another owner as it is (CPP-6). Binding an
+-- index rebinds it, so what happened to an earlier binding of it no longer
+-- matters.
 bindLet :: Env -> St -> Int -> Bind -> NativeExpr -> (Env -> St -> (Eval, a)) -> (Eval, a)
 bindLet env0 s i bd rhs body =
-  let env =
-        env0
-          { envField = Map.map (unplaced (Set.singleton i)) (envField env0)
-          , envGroup = maybe (Map.delete i) (Map.insert i) readParts (envGroup env0)
-          }
+  let env = env0 {envField = Map.map (unplaced (Set.singleton i)) (envField env0)}
       rebound = forget (Set.singleton i) t
       unaliased = env {envAlias = Map.delete i (envAlias env), envBorrow = Map.delete i (envBorrow env), envAlso = Map.delete i (envAlso env), envField = Map.delete i (envField env)}
+      lent a others = body env {envAlias = Map.insert i (rootOf env a) (envAlias env), envBorrow = Map.insert i a (envBorrow env), envAlso = Map.insert i others (envAlso env), envField = Map.delete i (envField env)} rebound
       (b, x) = case (mode, rootHeld) of
         (LetTake tk, Just root) ->
           let fields = Map.findWithDefault Set.empty root (stFields t)
@@ -419,15 +410,12 @@ bindLet env0 s i bd rhs body =
            in (b' {rViol = ("let n" <> num i <> " takes the payload of a value with no root") : rViol b'}, x')
         -- OWN-8: a call's result the let reads in place may be lent from
         -- the local the call is given
-        (LetLent _ as, _) | (a : others) <- Set.toList as ->
-          body env {envAlias = Map.insert i (rootOf env a) (envAlias env), envBorrow = Map.insert i a (envBorrow env), envAlso = Map.insert i others (envAlso env), envField = Map.delete i (envField env)} rebound
+        (LetLent _ as, _) | (a : others) <- Set.toList as -> lent a others
         (LetBorrow, Just root)
           | Just base <- aliasRootPastLets rhs ->
               body (fielded env {envAlias = Map.insert i root (envAlias env), envBorrow = Map.insert i base (envBorrow env)}) rebound
-        _ | Just j <- movedIn -> case Map.lookup j (envAlias env) of
-          Just root -> body unaliased {envAlias = Map.insert i root (envAlias env), envField = Map.insert i (partHeld env j) (envField env)} rebound
-          Nothing -> body unaliased rebound
-        (_, Just root) -> body (fielded env {envAlias = Map.insert i root (envAlias env), envBorrow = Map.delete i (envBorrow env)}) rebound
+        -- a reference to one of several values
+        (LetBorrow, Nothing) | (a : others) <- Set.toList (aliasRootsOf rhs) -> lent a others
         _ -> body unaliased rebound
    in (rhsR `andThen` const (b {rBound = Set.insert i (rBound b), rViol = unset <> rViol b}), x)
   where
@@ -445,21 +433,6 @@ bindLet env0 s i bd rhs body =
       LetVarN _ k _ -> Just (partHeld env0 k)
       BndVarN _ k _ -> Just (partHeld env0 k)
       _ -> partOf env0 <$> placeOf value
-    -- the parts a getter of several fields reads, in the order of the tuple
-    -- it builds
-    readParts = case value of
-      PatN _ (PatGet sel [] (NativeArgExpr subj))
-        | not (selectorHasBracket sel)
-        , ks@(_ : _ : _) <- ungroup sel
-        , Just at <- partsIn subj
-        , let ps = map (at . map KField) ks
-        , and [not (partsOverlap p q) | (p : qs) <- tails ps, q <- qs] ->
-            Just ps
-      _ -> Nothing
-    partsIn x = case x of
-      LetVarN _ k _ -> Just (partAt env0 k)
-      BndVarN _ k _ -> Just (partAt env0 k)
-      _ -> (\p -> partAt env0 (plRoot p) . (placeKeys p <>)) <$> placeOf x
     -- the part a take takes, where it is less than the whole root
     taken = do
       p <- placeOf value
@@ -474,12 +447,6 @@ bindLet env0 s i bd rhs body =
     fielded e = e {envField = maybe (Map.delete i (envField e)) (\f -> Map.insert i f (envField e)) field}
     rhsR = walkN env0 s rhs
     t = (rSt rhsR) {stHeld = stHeld (rSt rhsR) <> Set.fromList [v | j <- Set.toList (heldBy rhs), v <- j : reach env0 (envAlias env0) j]}
-    -- the local the right-hand side ends in, when it was moved there
-    movedIn = case valueOf rhs of
-      LetVarN _ j _ | Set.member j (rMoves rhsR) -> Just j
-      _ -> Nothing
-    valueOf (NativeLetN _ _ v) = valueOf v
-    valueOf v = v
 
 -- | Whether the value an expression ends in was taken by one of its own
 -- lets, given those around it.

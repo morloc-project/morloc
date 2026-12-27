@@ -119,50 +119,48 @@ takeCases =
     -- a take out of a local that holds a part of a value takes that part's
     -- part, at its whole path from the value
     , testCase "a take through a local bound to a field" $ do
-        ok (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, getK "k" 1])))
-        ok (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, getK "l" 12])))
-        ok (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (nativeLetN 13 (getK "k" 1) (tup [rd 10, rd 13]))))
-        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, getK "j" 1])))
-        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, getK "k" 12])))
-        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, rd 12])))
-        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, rd 1])))
+        ok (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (getK "k" 16) (tup [rd 10, getK "k" 1])))
+        ok (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (getK "k" 16) (tup [rd 10, getK "l" 16])))
+        ok (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (getK "k" 16) (nativeLetN 13 (getK "k" 1) (tup [rd 10, rd 13]))))
+        bad (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (getK "k" 16) (tup [rd 10, getK "j" 1])))
+        bad (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (getK "k" 16) (tup [rd 10, getK "k" 16])))
+        bad (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (getK "k" 16) (tup [rd 10, rd 16])))
+        bad (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (getK "k" 16) (tup [rd 10, rd 1])))
         bad (nativeLetN 11 (getK "j" 1) (nativeLetN 10 (getK "k" 11) (tup [rd 10, rd 11])))
-        bad (nativeLetN 12 (rd 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, getK "k" 1])))
-        ok (nativeLetN 12 (rd 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, getK "j" 1])))
+        bad (nativeLetN 16 (rd 1) (nativeLetN 10 (getK "k" 16) (tup [rd 10, getK "k" 1])))
+        ok (nativeLetN 16 (rd 1) (nativeLetN 10 (getK "k" 16) (tup [rd 10, getK "j" 1])))
     , testCase "a take through a local bound to a constructor's field" $ do
-        ok (nativeLetN 12 (fieldK 1 0) (nativeLetN 10 (field 12) (tup [rd 10, field 1])))
-        bad (nativeLetN 12 (fieldK 1 0) (nativeLetN 10 (field 12) (tup [rd 10, fieldK 1 0])))
+        ok (nativeLetN 16 (fieldK 1 0) (nativeLetN 10 (field 16) (tup [rd 10, field 1])))
+        bad (nativeLetN 16 (fieldK 1 0) (nativeLetN 10 (field 16) (tup [rd 10, fieldK 1 0])))
     , testCase "a take through a local bound to a list or its element" $ do
-        ok (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (elemField 12 0 1) (tup [rd 10, getK "k" 1])))
-        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (elemField 12 0 1) (tup [rd 10, getK "j" 1])))
-        bad (nativeLetN 12 (elemOf 1 0) (nativeLetN 10 (getK "k" 12) (tup [rd 10, elemOf 1 1])))
+        ok (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (elemField 16 0 1) (tup [rd 10, getK "k" 1])))
+        bad (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (elemField 16 0 1) (tup [rd 10, getK "j" 1])))
+        bad (nativeLetN 16 (elemOf 1 0) (nativeLetN 10 (getK "k" 16) (tup [rd 10, elemOf 1 1])))
     -- two fields of what a local holds are two parts, however the local
     -- was read out of the value
     , testCase "two takes through one local" $ do
-        ok (nativeLetN 12 (elemOf 1 0) (nativeLetN 10 (field 12) (nativeLetN 15 (fieldK 12 0) (tup [rd 10, rd 15]))))
-        ok (nativeLetN 12 (fieldK 1 0) (nativeLetN 10 (field 12) (nativeLetN 15 (fieldK 12 0) (tup [rd 10, rd 15]))))
-        ok (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (field 12) (nativeLetN 15 (fieldK 12 0) (tup [rd 10, rd 15]))))
-        bad (nativeLetN 12 (elemOf 1 0) (nativeLetN 10 (field 12) (nativeLetN 15 (field 12) (tup [rd 10, rd 15]))))
-        bad (nativeLetN 12 (elemOf 1 0) (nativeLetN 10 (field 12) (tup [rd 10, elemOf 1 0])))
-        bad (nativeLetN 12 (elemOf 1 0) (nativeLetN 10 (field 12) (tup [rd 10, elemOf 1 1])))
-    -- a getter of two fields builds a value that is no one part of its subject
-    , testCase "a take through a local bound to two fields" $ do
+        ok (nativeLetN 16 (elemOf 1 0) (nativeLetN 10 (field 16) (nativeLetN 15 (fieldK 16 0) (tup [rd 10, rd 15]))))
+        ok (nativeLetN 16 (fieldK 1 0) (nativeLetN 10 (field 16) (nativeLetN 15 (fieldK 16 0) (tup [rd 10, rd 15]))))
+        ok (nativeLetN 16 (getK "j" 1) (nativeLetN 10 (field 16) (nativeLetN 15 (fieldK 16 0) (tup [rd 10, rd 15]))))
+        bad (nativeLetN 16 (elemOf 1 0) (nativeLetN 10 (field 16) (nativeLetN 15 (field 16) (tup [rd 10, rd 15]))))
+        bad (nativeLetN 16 (elemOf 1 0) (nativeLetN 10 (field 16) (tup [rd 10, elemOf 1 0])))
+        bad (nativeLetN 16 (elemOf 1 0) (nativeLetN 10 (field 16) (tup [rd 10, elemOf 1 1])))
+    -- a getter of two fields builds a value of its own
+    , testCase "a take from a getter of two fields" $ do
         let two = PatN ty (PatGet (SelectorKey ("j", SelectorEnd) [("k", SelectorEnd)]) [] (NativeArgExpr (rd 1)))
             idx i j = PatN ty (PatGet (SelectorIdx (i, SelectorEnd) []) [] (NativeArgExpr (rd j)))
-        ok (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (tup [rd 10, idx 1 12])))
         ok (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (nativeLetN 15 (idx 1 12) (tup [rd 10, rd 15]))))
-        ok (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (tup [rd 10, getK "l" 1])))
-        ok (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (tup [rd 10, getK "k" 1])))
-        ok (nativeLetN 13 two (nativeLetN 12 (rd 13) (nativeLetN 10 (idx 0 12) (tup [rd 10, idx 1 13, getK "l" 1]))))
-        bad (nativeLetN 13 two (nativeLetN 12 (rd 13) (nativeLetN 10 (idx 0 12) (tup [rd 10, idx 0 13]))))
-        bad (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (tup [rd 10, rd 1])))
+        ok (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (tup [rd 10, idx 1 12, getK "j" 1, rd 1])))
         bad (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (tup [rd 10, idx 0 12])))
         bad (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (tup [rd 10, rd 12])))
-        bad (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (tup [rd 10, getK "j" 1])))
-        bad (nativeLetN 12 two (nativeLetN 10 (idx 0 12) (nativeLetN 12 two (tup [rd 10, idx 0 12]))))
+    -- a copy is a value of its own, whichever of the two is taken from
+    , testCase "a take from a copy" $ do
+        ok (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, getK "j" 1, rd 1])))
+        ok (nativeLetN 12 (rd 1) (nativeLetN 10 (field 12) (tup [rd 10, field 1])))
+        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 10 (getK "k" 12) (tup [rd 10, getK "k" 12])))
     , testCase "a release take through a local bound to a field" $ do
-        ok (nativeLetN 12 (getK "j" 1) (nativeLetN 14 (field 12) (tup [rd 14, getK "k" 1])))
-        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 14 (field 12) (tup [rd 14, rd 12])))
+        ok (nativeLetN 16 (getK "j" 1) (nativeLetN 14 (field 16) (tup [rd 14, getK "k" 1])))
+        bad (nativeLetN 16 (getK "j" 1) (nativeLetN 14 (field 16) (tup [rd 14, rd 16])))
         ok (nativeLetN 11 (getK "j" 1) (nativeLetN 14 (field 11) (tup [rd 14, getK "k" 1])))
         bad (nativeLetN 11 (getK "j" 1) (nativeLetN 14 (field 11) (tup [rd 14, getK "j" 1])))
     -- a take of a field of a list element is a take of the whole list, as
@@ -201,20 +199,21 @@ takeCases =
     -- a body that may run more than once may take from what it binds itself
     , testCase "spec-own-1-10" $
         ok (DoBlockN ty (nativeLetN 1 (tup [IntN fv 0]) (nativeLetN 10 (field 1) (rd 10))))
-    -- a copy of a value shares its storage, so reading the copy after a take
-    -- reads the taken payload
-    , testCase "spec-own-1-11" $
-        bad (nativeLetN 2 (rd 1) (nativeLetN 10 (field 1) (tup [rd 10, rd 2])))
+    -- a take leaves a payload with another owner as it is (CPP-6), so a copy
+    -- does not see it; a reference does
+    , testCase "spec-own-1-11" $ do
+        ok (nativeLetN 2 (rd 1) (nativeLetN 10 (field 1) (tup [rd 10, rd 2])))
+        bad (nativeLetN 11 (rd 1) (nativeLetN 10 (field 1) (tup [rd 10, rd 11])))
     -- a body that may run later captures what it reads, so a later take is
     -- seen when it runs
     , testCase "spec-own-1-12" $
         bad (nativeLetN 3 (DoBlockN ty (rd 1)) (nativeLetN 10 (field 1) (tup [rd 10, rd 3])))
     -- a body that captured one part leaves the others to be taken
     , testCase "a take after a body captured another field" $ do
-        ok (nativeLetN 12 (getK "j" 1) (nativeLetN 3 (DoBlockN ty (rd 12)) (nativeLetN 10 (getK "k" 1) (tup [rd 10, rd 3]))))
-        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 3 (DoBlockN ty (rd 12)) (nativeLetN 10 (getK "j" 1) (tup [rd 10, rd 3]))))
-        bad (nativeLetN 12 (getK "j" 1) (nativeLetN 3 (DoBlockN ty (tup [rd 12, rd 1])) (nativeLetN 10 (getK "k" 1) (tup [rd 10, rd 3]))))
-        bad (nativeLetN 12 (fieldK 1 0) (nativeLetN 3 (DoBlockN ty (rd 12)) (nativeLetN 14 (field 1) (tup [rd 14, rd 3]))))
+        ok (nativeLetN 16 (getK "j" 1) (nativeLetN 3 (DoBlockN ty (rd 16)) (nativeLetN 10 (getK "k" 1) (tup [rd 10, rd 3]))))
+        bad (nativeLetN 16 (getK "j" 1) (nativeLetN 3 (DoBlockN ty (rd 16)) (nativeLetN 10 (getK "j" 1) (tup [rd 10, rd 3]))))
+        bad (nativeLetN 16 (getK "j" 1) (nativeLetN 3 (DoBlockN ty (tup [rd 16, rd 1])) (nativeLetN 10 (getK "k" 1) (tup [rd 10, rd 3]))))
+        bad (nativeLetN 16 (fieldK 1 0) (nativeLetN 3 (DoBlockN ty (rd 16)) (nativeLetN 14 (field 1) (tup [rd 14, rd 3]))))
     -- a reference to an element of a list is a reference into the list
     , testCase "spec-own-1-13" $
         bad (nativeLetN 11 (IntrinsicN ty IntrListElem NoSlot [rd 1, IntN fv 0]) (nativeLetN 10 (field 1) (tup [rd 10, rd 11])))
@@ -328,7 +327,7 @@ takeCases =
     mode i _
       | i == 10 = LetTake (TakeOne KeepArm)
       | i == 15 = LetTake (TakeOne KeepArm)
-      | i == 11 = LetBorrow
+      | i `elem` [11, 16] = LetBorrow
       | i == 14 = LetTake (TakeOne ReleaseArm)
       | i == 30 = LetLent LentCall (Set.fromList [1, 2])
       | i == 31 = LetLent LentCall (Set.singleton 1)

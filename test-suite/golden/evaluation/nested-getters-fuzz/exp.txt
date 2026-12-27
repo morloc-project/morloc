@@ -1,0 +1,26 @@
+cpp 1 emitted
+cpp 2 emitted
+cpp 3 emitted
+cpp 4 emitted
+cpp 5 emitted
+cpp 6 emitted
+cpp 7 emitted
+cpp 8 emitted
+cpp 9 emitted
+cpp 10 emitted
+cpp 11 emitted
+cpp 12 emitted
+cpp 13 values ok
+rust 1 emitted
+rust 2 emitted
+rust 3 emitted
+rust 4 emitted
+rust 5 emitted
+rust 6 emitted
+rust 7 emitted
+rust 8 emitted
+rust 9 emitted
+rust 10 emitted
+rust 11 emitted
+rust 12 emitted
+rust 13 values ok

@@ -667,11 +667,12 @@ rustEvalPattern _ _ (PatText s xs) =
     <> hcat (punctuate ", " [parens x <> ".as_str()" | (x, _) <- xs])
     <> "])"
 -- Field/index getter with NO bracket steps: plain `.field` / `.i` accessor(s).
+-- Several fields are a new value, holding a copy of each.
 rustEvalPattern _ ats (PatGet sel [] m) = do
   held <- heldFields
   return $ case map (writeSelectorRust held (receiverType ats) m) (ungroup sel) of
     [x] -> x
-    xs -> tupled xs
+    xs -> tupled (map (<> ".clone()") xs)
 -- Getter chain containing bracket steps (`.f.[i]`, `.[i:j].0`, ...). Args are
 -- [bracket_bounds..., receiver]; walk the selector, threading the bracket args.
 rustEvalPattern _ ats (PatGet s bracketArgs receiver) = do
@@ -766,18 +767,19 @@ throughHandle handles = go
 -- step: @.field@ (record), @.i@ (tuple), @morloc_at(idx, &(rcv))@ (index),
 -- @morloc_slice(..)@ (slice). Multi-sibling groups emit a Rust tuple. Threads
 -- the bracket runtime args in DFS order; returns the expression and the
--- unconsumed bracket args. Mirrors 'walkCppSelectorBrackets'.
+-- unconsumed bracket args. A field of the receiver in a group is copied.
+-- Mirrors 'walkCppSelectorBrackets'.
 walkRustSelectorBrackets :: HeldFields -> Maybe TypeF -> MDoc -> [MDoc] -> Selector -> (MDoc, [MDoc])
 walkRustSelectorBrackets held t0 rcv0 args sel =
-  let (r, rest) = walk (t0, rcv0) args sel in (snd r, rest)
+  let ((_, r, _), rest) = walk (t0, rcv0, True) args sel in (r, rest)
   where
     walk =
       walkSelectorBrackets
-        (\(t, rcv) k -> fieldStep held t rcv k)
-        (\(t, rcv) i -> (tupleStep t i, rcv <> "." <> pretty i))
-        (\idx (t, rcv) -> (elemType =<< t, "morloc_at" <> tupled [idx, "&(" <> rcv <> ")"]))
-        (\start stop step (t, rcv) -> (t, "morloc_slice" <> tupled [start, stop, step, "&(" <> rcv <> ")"]))
-        (\rs -> (Nothing, tupled (map snd rs)))
+        (\(t, rcv, place) k -> let (t', d) = fieldStep held t rcv k in (t', d, place))
+        (\(t, rcv, place) i -> (tupleStep t i, rcv <> "." <> pretty i, place))
+        (\idx (t, rcv, _) -> (elemType =<< t, "morloc_at" <> tupled [idx, "&(" <> rcv <> ")"], False))
+        (\start stop step (t, rcv, _) -> (t, "morloc_slice" <> tupled [start, stop, step, "&(" <> rcv <> ")"], False))
+        (\rs -> (Nothing, tupled [if place then d <> ".clone()" else d | (_, d, place) <- rs], False))
     elemType (AppF _ ts) = case tyArgs ts of
       [] -> Nothing
       xs -> Just (last xs)
@@ -1168,6 +1170,9 @@ ownerPure h l (ReturnN e) = ownerPure h l e
 ownerPure h l (NativeLetBN _ _ _ e) = ownerPure h l e
 ownerPure h l (SerialLetN _ _ e) = ownerPure h l e
 ownerPure h l (CoerceN (CoerceNewtype _ _) _ e) = ownerPure h l e
+-- a getter of several fields builds a value ('Projection.placeOf')
+ownerPure _ _ (PatN _ (PatGet sel [] _))
+  | not (selectorHasBracket sel), (_ : _ : _) <- ungroup sel = Owned
 -- GEN-1: a getter that reads into a handle is a place, unless it takes
 -- fields at the handle's last use ('rustTakeGetterWith').
 ownerPure h l (PatN _ (PatGet sel [] recv))
