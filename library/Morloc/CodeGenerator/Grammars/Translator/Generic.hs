@@ -1830,7 +1830,8 @@ genericEvalPattern desc _ _ (PatText firstStr xs) =
   case ldPatternStyle desc of
     FStringPattern ->
       let qt = pretty (ldQuoteTerminator desc)
-          esc = escapeQuotes (ldQuoteTerminator desc) (ldQuoteTerminatorEsc desc) . escapeStringLit
+          esc = MT.replace "}" "}}" . MT.replace "{" "{{"
+            . escapeQuotes (ldQuoteTerminator desc) (ldQuoteTerminatorEsc desc) . escapeStringLit
       in "f" <> qt <> hcat (pretty (esc firstStr) : [("{" <> x <> "}" <> pretty (esc s)) | (x, s) <- xs]) <> qt
     ConcatCall ->
       let qt = ldQuoteTerminator desc

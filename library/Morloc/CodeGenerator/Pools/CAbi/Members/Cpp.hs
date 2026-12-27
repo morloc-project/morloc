@@ -3325,23 +3325,23 @@ collectCppEnums =
     seek (OptionalF t) = seek t
     seek _ = []
 
--- | Declare each unmapped enum. A user-mapped type supplies its own
--- definition, exactly as a mapped record does.
+-- | Declare each unmapped enum, and check each user-mapped one, which
+-- supplies its own definition (CPP-10).
 generateCppEnums :: [SerialManifold] -> CppTranslator [MDoc]
 generateCppEnums es = do
   -- Keyed by the concrete name, which is what the declaration is called.
   let byName = Map.fromListWith Set.union [(cvText, Set.singleton (gv, ns)) | (FV gv (CV cvText), ns) <- collectCppEnums es]
   clash <- alphabetNamespaceClash [nativeTypeName cvText | (cvText, occs) <- Map.toList byName, any (isSymbols . snd) (Set.toList occs)]
-  decls <- concat <$> mapM merged (Map.toList byName)
+  decls <- concat <$> mapM merged (indexed (Map.toList byName))
   return (if clash then [] else decls)
   where
     isSymbols (EnumSymbols _) = True
     isSymbols _ = False
-    merged (cvText, occs) = do
+    merged (k, (cvText, occs)) = do
       let gvs = nubOrd [gv | (gv, _) <- Set.toList occs]
       unmapped <- filterM (\gv -> not <$> variantIsUserMapped gv cvText) gvs
       case (unmapped, gvs) of
-        ([], _) -> return []
+        ([], _) -> return [CP.printCppEnumCheck k (pretty cvText) arms | arms@(EnumTags _) <- take 1 (nubOrd (map snd (Set.toList occs)))]
         (_, [gv]) -> case mergeEnumOccurrences cvText (map snd (Set.toList occs)) of
           Right Nothing -> return []
           Right (Just ctors) -> do

@@ -27,7 +27,7 @@ before an arrival-side increment in which the sender may release.
 
 ### SHM-4 A reference is released once, by its holder
 Status: implemented
-Checked by: incref_refuses_a_free_block, incref_refuses_a_block_whose_last_reference_is_dropping, tla:ShmHandoff
+Checked by: incref_refuses_a_free_block, incref_refuses_a_block_whose_last_reference_is_dropping, golden:failed-read-frees-block, tla:ShmHandoff
 
 Taking a reference on a free block, or on one whose last reference is
 being dropped, fails instead of reviving it.

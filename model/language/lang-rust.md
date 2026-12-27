@@ -49,8 +49,8 @@ cloning it.
 
 ### RUST-4 A mapped Rust enum is written as Rust code usually is
 Intent: ruled 2026-11-15
-Tests: spec-rust-4-1
-Code: conforms 2026-11-15
+Tests: spec-rust-4-1, spec-rust-4-2
+Code: conforms 2026-12-27
 
 A `data` type mapped to a user's enum (`data Rust => Expr = "Expr"`) has
 one arm per constructor: a unit variant for a constructor with no fields,
@@ -64,8 +64,15 @@ without running the enum's own `Drop`. An `Option<T>` field that is only read
 is lent in place. An optional field behind a pointer is read as a copy, since
 the pointer leaves no optional in memory to lend.
 
-Why: replaces 2026-10 contract, where every arm held one `Box` of a tuple of
-its fields.
+An enum none of whose constructors has a field is `Copy`, numbers each
+constructor by its place in the morloc type (an alphabet's symbol by its
+byte), which Rust does unless told otherwise, and has no variant morloc does
+not name. Any other is a build error saying which. Its value is then its wire
+byte, so it is passed by value and a list of them is lent or copied whole.
+
+Why: ruled 2026-12-27 for enums without fields: one numbered otherwise crossed
+as another constructor. The rest replaces the 2026-10 contract, where every
+arm held one `Box` of a tuple of its fields.
 
 ### RUST-5 A sourced Rust parameter of a concrete type takes the value or a reference to it
 Intent: ruled 2026-12-14

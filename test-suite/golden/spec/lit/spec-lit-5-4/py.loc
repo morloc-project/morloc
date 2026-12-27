@@ -1,0 +1,12 @@
+-- LIT-5: braces in the text of an interpolated string are text in every language.
+module main (go)
+
+import root-py
+
+source Py from "f.py" ("pyid" as same)
+
+same :: Str -> Str
+
+--' Interpolate between braces
+go :: Str -> [Str]
+go x = ["{6*7} #{same x}", "#{same x} {\"k\": {}}", "{{#{same x}}}"]

@@ -1,0 +1,19 @@
+// No PartialEq: a match asks for none.
+
+pub enum Color {
+    Red = 0,
+    Green = 1,
+    Blue = 2,
+}
+
+pub fn pick(i: i64) -> Color {
+    match i {
+        0 => Color::Red,
+        1 => Color::Green,
+        _ => Color::Blue,
+    }
+}
+
+pub fn count(cs: &[Color]) -> i64 {
+    cs.iter().filter(|c| matches!(c, Color::Blue)).count() as i64
+}

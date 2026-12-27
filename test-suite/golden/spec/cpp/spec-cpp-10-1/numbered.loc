@@ -1,0 +1,27 @@
+module main (pick, blues, name)
+
+import root-cpp
+
+data Color = Red | Green | Blue
+data Cpp => Color = "Color"
+
+source Cpp from "numbered.hpp" ("pick", "count")
+
+--' Pick a color
+pick :: Int -> Color
+
+count :: [Color] -> Int
+
+--' Count the blue ones
+blues :: [Int] -> Int
+blues xs = count (map pick xs)
+
+--' Name a color
+name :: Int -> Str
+name i = nameOf (pick i)
+
+nameOf :: Color -> Str
+nameOf
+  | Red = "red"
+  | Green = "green"
+  | Blue = "blue"

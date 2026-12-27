@@ -2386,22 +2386,54 @@ unsafe fn copy_array_in<T>(src: *const u8, n: usize) -> Vec<T> {
     v
 }
 
-/// Whether a fieldless enum `T` may cross as its bytes at `elem`: one byte
-/// wide, and each constructor's discriminant equal to its wire tag. `tags`
-/// pairs each constructor's wire tag with the discriminant `T` gives it.
-fn byte_enum_crosses_as_bytes<T>(elem: &Schema, tags: &[(u8, u8)]) -> bool {
+/// Tells a `Copy` type from another at build: the inherent constant, present
+/// only for a `Copy` type, is found before the trait's.
+#[doc(hidden)]
+pub struct MlcIsCopy<T>(std::marker::PhantomData<T>);
+#[doc(hidden)]
+pub trait MlcNotCopy {
+    const COPY: bool = false;
+}
+impl<T> MlcNotCopy for MlcIsCopy<T> {}
+impl<T: Copy> MlcIsCopy<T> {
+    pub const COPY: bool = true;
+}
+
+/// RUST-4: checks a user's fieldless enum against its morloc type.
+#[macro_export]
+macro_rules! check_mapped_enum {
+    ($t:ty: $($ctor:ident = $tag:literal),+ $(,)?) => {
+        const _: () = {
+            #[allow(unused_imports)]
+            use $crate::MlcNotCopy as _;
+            assert!(
+                $crate::MlcIsCopy::<$t>::COPY,
+                concat!("the Rust enum `", stringify!($t), "`, mapped to a morloc type, must be `Copy`: add `#[derive(Clone, Copy)]`")
+            );
+        };
+        $(const _: () = assert!(
+            <$t>::$ctor as i128 == $tag,
+            concat!("the Rust enum `", stringify!($t), "`, mapped to a morloc type, must number `", stringify!($ctor),
+                "` as ", stringify!($tag), ", its place in the morloc type: remove the enum's numbers, or make them equal")
+        );)+
+        const _: fn(&$t) = |x| match x { $(<$t>::$ctor)|+ => () };
+    };
+}
+
+/// Whether a fieldless enum `T` may cross as its bytes at `elem`. Its
+/// discriminants are its wire tags (RUST-4), so only its width is in question.
+fn byte_enum_crosses_as_bytes<T>(elem: &Schema) -> bool {
     std::mem::size_of::<T>() == 1
         && elem.width == 1
         && (elem.serial_type == SerialType::Enum || elem.serial_type == SerialType::Alphabet)
-        && tags.iter().all(|&(t, d)| t == d)
 }
 
 /// `ToVoidstar::write_array` for a generated fieldless enum.
 ///
 /// # Safety
 /// As for `ToVoidstar::write_array`.
-pub unsafe fn byte_enum_write_array<T: Copy>(xs: &[T], elem: &Schema, dst: *mut u8, tags: &[(u8, u8)]) -> bool {
-    if !byte_enum_crosses_as_bytes::<T>(elem, tags) {
+pub unsafe fn byte_enum_write_array<T: Copy>(xs: &[T], elem: &Schema, dst: *mut u8) -> bool {
+    if !byte_enum_crosses_as_bytes::<T>(elem) {
         return false;
     }
     copy_array_out(xs, dst);
@@ -2414,7 +2446,7 @@ pub unsafe fn byte_enum_write_array<T: Copy>(xs: &[T], elem: &Schema, dst: *mut 
 ///
 /// # Safety
 /// As for `FromVoidstar::read_array`.
-pub unsafe fn byte_enum_read_array<T: Copy>(elem: &Schema, src: *const u8, n: usize, tags: &[(u8, u8)]) -> Option<Vec<T>> {
+pub unsafe fn byte_enum_read_array<T: Copy>(elem: &Schema, src: *const u8, n: usize, tags: &[u8]) -> Option<Vec<T>> {
     byte_enum_viewable::<T>(elem, src, n, tags).then(|| copy_array_in::<T>(src, n))
 }
 
@@ -2422,12 +2454,12 @@ pub unsafe fn byte_enum_read_array<T: Copy>(elem: &Schema, src: *const u8, n: us
 ///
 /// # Safety
 /// As for `FromVoidstar::viewable`.
-pub unsafe fn byte_enum_viewable<T: Copy>(elem: &Schema, src: *const u8, n: usize, tags: &[(u8, u8)]) -> bool {
-    if !byte_enum_crosses_as_bytes::<T>(elem, tags) {
+pub unsafe fn byte_enum_viewable<T: Copy>(elem: &Schema, src: *const u8, n: usize, tags: &[u8]) -> bool {
+    if !byte_enum_crosses_as_bytes::<T>(elem) {
         return false;
     }
     let mut ok = [0u8; 256];
-    for &(t, _) in tags {
+    for &t in tags {
         ok[usize::from(t)] = 1;
     }
     let bytes = core::slice::from_raw_parts(src, n);
@@ -4433,14 +4465,15 @@ pub unsafe fn read<T: FromVoidstar>(s: &str, schema: &CSchema) -> T {
     if !err.is_null() || voidstar.is_null() {
         morloc_throw(format!("@read: {}", reason_or_abort(err, "@read")));
     }
-    let result = {
-        let _built = RuntimeValueRead::enter();
-        <T as FromVoidstar>::read(schema, voidstar as *const u8, MorlocSpace::SHM)
-    };
-    let mut e2: *mut c_char = std::ptr::null_mut();
-    shfree(voidstar, &mut e2);
-    discard_err(e2);
-    result
+    let _built = RuntimeValueRead::enter();
+    read_freed(voidstar, schema)
+}
+
+/// Read a value from an owned SHM block and free the block, also when the
+/// read throws.
+unsafe fn read_freed<T: FromVoidstar>(voidstar: *mut c_void, schema: &Schema) -> T {
+    let _block = ShmGuard::new(voidstar);
+    <T as FromVoidstar>::read(schema, voidstar as *const u8, MorlocSpace::SHM)
 }
 
 // ---- File / stream / IO intrinsics ----------------------------------------
@@ -4508,11 +4541,7 @@ unsafe fn read_voidstar<T: FromVoidstar>(
         morloc_throw(format!("{}: {}", what, reason_or_abort(err, what)));
     }
     let _recur = RecurScope::enter(schema);
-    let result = <T as FromVoidstar>::read(schema, voidstar as *const u8, MorlocSpace::SHM);
-    let mut e2: *mut c_char = std::ptr::null_mut();
-    shfree(voidstar, &mut e2);
-    discard_err(e2);
-    result
+    read_freed(voidstar, schema)
 }
 
 /// @hash: content hash of a value as a hex string.
@@ -6034,10 +6063,10 @@ unsafe fn throw_from_c(err: *mut c_char, fallback: &str) -> ! {
 /// # Safety
 /// Calls into the libmorloc C ABI.
 pub unsafe fn fail_packet(msg: &str) -> *mut u8 {
-    match CString::new(msg) {
-        Ok(c) => make_fail_packet(c.as_ptr()),
-        Err(_) => make_fail_packet(b"morloc error (message contained NUL)\0".as_ptr() as *const c_char),
-    }
+    let c = CString::new(msg).unwrap_or_else(|_| {
+        CString::new(msg.replace('\0', "\\0")).expect("every NUL is escaped")
+    });
+    make_fail_packet(c.as_ptr())
 }
 
 // ---------------------------------------------------------------------------
@@ -7036,7 +7065,7 @@ mod tests {
     #[repr(u8)]
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Dna { A = 65, C = 67, G = 71, T = 84 }
-    const DNA_TAGS: &[(u8, u8)] = &[(65, Dna::A as u8), (67, Dna::C as u8), (71, Dna::G as u8), (84, Dna::T as u8)];
+    const DNA_TAGS: &[u8] = b"ACGT";
 
     /// A bulk read of an alphabet sequence copies a valid run and declines
     /// one holding a non-member anywhere, at lengths either side of the
@@ -7049,7 +7078,7 @@ mod tests {
             let v = unsafe { byte_enum_read_array::<Dna>(&s, good.as_ptr(), n, DNA_TAGS) }.expect("a valid run");
             assert_eq!(v.iter().map(|&d| d as u8).collect::<Vec<_>>(), good);
             let mut back = vec![0u8; n];
-            assert!(unsafe { byte_enum_write_array(&v, &s, back.as_mut_ptr(), DNA_TAGS) });
+            assert!(unsafe { byte_enum_write_array(&v, &s, back.as_mut_ptr()) });
             assert_eq!(back, good);
             for at in [0, n / 2, n - 1] {
                 let mut bad = good.clone();
@@ -7059,14 +7088,11 @@ mod tests {
         }
     }
 
-    /// The bulk path is declined when a discriminant is not its wire tag,
-    /// or the element is not a one-byte enum or alphabet.
+    /// The bulk path is declined when the element is not a one-byte enum or
+    /// alphabet.
     #[test]
-    fn a_bulk_enum_path_needs_discriminants_equal_to_tags() {
-        let s = parse_schema("A4ACGT").unwrap();
+    fn a_bulk_enum_path_needs_an_enum_element() {
         let xs = b"ACGT";
-        let skewed: &[(u8, u8)] = &[(65, 0), (67, 1), (71, 2), (84, 3)];
-        assert!(unsafe { byte_enum_read_array::<Dna>(&s, xs.as_ptr(), 4, skewed) }.is_none());
         let u8s = parse_schema("u1").unwrap();
         assert!(unsafe { byte_enum_read_array::<Dna>(&u8s, xs.as_ptr(), 4, DNA_TAGS) }.is_none());
     }

@@ -123,6 +123,12 @@ preference, then size).
   testDeque = same0
   same0 :: Test
   ```
+
+  A second witness [reproduced, 2026-12-27]: in vector's test suite, adding
+  `testEqual ".[4] four" (match (@try (.[4] four)) | (Ok v) = v | (Err _) = -1) -1`
+  to `testSlicer` stops vector-r's build with the same message; vector-cpp,
+  vector-py and vector-rust build. So the suite does not cover an index out of
+  range.
 - **The realizer's placements are checked only against themselves.**
   [read, 2026-10-25] COST-11. No test enumerates the placements of a small
   tree to confirm the DP finds the least; no test compares the crossings

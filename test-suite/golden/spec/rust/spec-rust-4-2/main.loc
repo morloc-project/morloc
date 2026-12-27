@@ -1,0 +1,30 @@
+-- RUST-4: a mapped enum whose constructors have no fields is Copy, and its
+-- numbers are the constructors' places. numbered, wide, owned and extra each
+-- break one of these and do not build.
+module main (pick, blues, name)
+
+import root-rust
+
+data Color = Red | Green | Blue
+data Rust => Color = "Color"
+
+source Rust from "enum.rs" ("pick", "count")
+
+--' Pick a color
+pick :: Int -> Color
+
+count :: [Color] -> Int
+
+--' Count the blue ones
+blues :: [Int] -> Int
+blues xs = count (map pick xs)
+
+--' Name a color
+name :: Int -> Str
+name i = nameOf (pick i)
+
+nameOf :: Color -> Str
+nameOf
+  | Red = "red"
+  | Green = "green"
+  | Blue = "blue"

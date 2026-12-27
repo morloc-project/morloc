@@ -172,3 +172,7 @@ Generated code that a language's own tools refuse.
   with `CXX` set to clang 23. Reduced, clang accepts the same code with `[]`
   in place of `[&]`; the inner lambda takes all its values as parameters, but
   a callee that is itself a local needs the capture.
+- [read, 2026-12-27] A generated Rust record with an optional field may miss
+  its `Debug`, `PartialEq` and `Default` derives: the list of types known to
+  derive them (Rust.hs planRustPublic, `builtin`) has `Option` but not the
+  path the field is printed with where that differs. Not reproduced.

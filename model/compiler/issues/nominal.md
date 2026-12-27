@@ -104,3 +104,10 @@ Plan: /work/plans/nominal-types/PLAN.md, phase A stages P1-P4.
   references of a renamed list binder. setSerialHead renames the
   references a renamed record or `data` node binds; a renamed list or
   tuple binder keeps them as they are.
+- **Two spellings of one C++ type are marshalled twice.** [reproduced,
+  2026-12-27] Deviates from NOM-5. `Try Str Int` and `Try Str I32` are
+  `Try<std::string, int>` and `Try<std::string, int32_t>`, one type. Where the
+  template is marshalled at each instance, because some instance holds a
+  function (`Try Str (Int -> Int)`, Cpp.hs generateCppVariants `perInstance`),
+  the pool does not compile: "redefinition of struct MlcNode<Try<...>>".
+  Without the function instance it builds.

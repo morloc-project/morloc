@@ -1,0 +1,23 @@
+-- SHM-4: a value that fails to decode after the runtime built it frees its
+-- block. Shared memory stays flat over many failed reads.
+module main (grows)
+
+import root-rust
+
+source Rust from "shm.rs" ("mapped", "text", "size")
+
+mapped :: [Int] -> Int
+text :: Int -> Str
+size :: [Int] -> Int
+
+try1 :: Str -> Int -> Int
+try1 s i = match (@read s :: Try Str [Int])
+  | (Ok v) = size v
+  | (Err _) = 0 - i
+
+after :: Int -> Int -> Int
+after n reps = mapped (map (try1 (text n)) (range 1 reps))
+
+--' Whether shared memory grows with the number of failed reads
+grows :: Int -> Bool
+grows n = after n 40 > after n 2 + 50000000

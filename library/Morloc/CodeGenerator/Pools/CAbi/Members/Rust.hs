@@ -2751,7 +2751,7 @@ generateRustEnums es = do
       name <- rustTypeOf (EnumF (FV gv (CV cvText)) ps ctors)
       let impls = RP.printEnumImpls name ctors
       if userMapped
-        then return [impls]
+        then return [RP.printEnumChecks name ctors, impls]
         else (<> [impls]) <$> declareOrKeep gv (\n -> RP.printRustEnum n ctors) name
 
     -- True iff the concrete scope holds an entry for @gv@ whose body names
@@ -4108,7 +4108,7 @@ rustLowerConfig mask lists nums makers pool userArms cscope =
         FieldBorrow -> parens (rustArmField ty n ("&" <> parens subj) ("&__morloc_lb." <> pretty i))
         FieldCopy -> rustArmField ty n ("&" <> parens subj) ("__morloc_lb." <> pretty i <> ".clone()")
     , lcEnumTagTest = \ty _ n _ subj ->
-        parens (subj <+> "==" <+> "<" <> ty <> ">::" <> pretty n)
+        "::std::matches!" <> tupled [subj, "<" <> ty <> ">::" <> pretty n]
     , lcEnumWireByte = \ty arms subj ->
         parens ("match" <+> subj <+> braces (hsep
           [ "<" <> ty <> ">::" <> pretty n <+> "=>" <+> pretty i <> "u8,"

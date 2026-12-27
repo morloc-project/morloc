@@ -29,6 +29,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.CppPrinter
   , armName
   , armNameText
   , printCppEnumDecl
+  , printCppEnumCheck
   , alphabetNamespace
   , printCppVariantDecl
   , printCppVariantArms
@@ -512,6 +513,28 @@ printCppEnumDecl name arms =
     , indent 4 (vsep [pretty c <+> "=" <+> pretty i <> "," | (c, i) <- armTags arms])
     , "};"
     ]
+
+-- | The build-time check that a user's enum numbers its constructors by their
+-- tags (CPP-10). A number standing in for the enum has none to check.
+printCppEnumCheck :: Int -> MDoc -> EnumArms -> MDoc
+printCppEnumCheck k name arms =
+  vsep
+    [ "template <typename T> constexpr bool" <+> check <> "() {"
+    , indent 4 $ vsep
+        [ "if constexpr (::std::is_enum_v<T>) {"
+        , indent 4 $ vsep
+            [ "static_assert(static_cast<long long>(T::" <> pretty c <> ") ==" <+> pretty i <> ", \"the C++ enum `" <> name
+                <> "`, mapped to a morloc type, must number `" <> pretty c <> "` as" <+> pretty i
+                <> ", its place in the morloc type: remove the enum's numbers, or make them equal\");"
+            | (c, i) <- armTags arms ]
+        , "}"
+        , "return true;"
+        ]
+    , "}"
+    , "static_assert(" <> check <> "<" <> name <> ">());"
+    ]
+  where
+    check = "mlc_enum_check_" <> pretty k
 
 -- | The namespace holding an alphabet's symbol constants: its name in lower
 -- case, with a trailing underscore where that is reserved (GEN-15).

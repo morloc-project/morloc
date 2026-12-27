@@ -288,6 +288,15 @@ struct ShmOwned {
     }
 };
 
+// Read a value from an owned block and free the block, also when the read
+// throws.
+template <typename T>
+T _mlc_from_voidstar_freed(Schema* schema, void* voidstar) {
+    ShmOwned owned(voidstar);
+    T* dummy = nullptr;
+    return from_voidstar(schema, voidstar, dummy);
+}
+
 static void _shm_tracker_flush() {
     _shm_release_entries(_shm_tracker_live());
 }
@@ -554,11 +563,7 @@ T _read_packet(const uint8_t* packet, Schema* schema){
                                 if (ferr) free(ferr);
                                 continue;
                             }
-                            T* dummy = nullptr;
-                            T chunk_vec = from_voidstar(schema, chunk, dummy);
-                            char* ferr = nullptr;
-                            shfree((absptr_t)chunk, &ferr);
-                            if (ferr) free(ferr);
+                            T chunk_vec = _mlc_from_voidstar_freed<T>(schema, chunk);
                             result.insert(result.end(),
                                           std::make_move_iterator(chunk_vec.begin()),
                                           std::make_move_iterator(chunk_vec.end()));
@@ -716,10 +721,7 @@ Out _mlc_widen(InRef&& value, Schema* src, Schema* dst) {
         return Out(std::forward<InRef>(value));
     } else {
         void* voidstar = to_voidstar(src, value);
-        Out* dummy = nullptr;
-        Out result = from_voidstar(dst, voidstar, dummy);
-        shfree_cpp(voidstar);
-        return result;
+        return _mlc_from_voidstar_freed<Out>(dst, voidstar);
     }
 }
 
@@ -742,10 +744,7 @@ auto _mlc_narrow(InRef&& value, Schema* src, Schema* dst, Ok ok, Err err) -> dec
             free(errmsg);
             return err(std::move(msg));
         }
-        Out* dummy = nullptr;
-        Out result = from_voidstar(dst, voidstar, dummy);
-        shfree_cpp(voidstar);
-        return ok(std::move(result));
+        return ok(_mlc_from_voidstar_freed<Out>(dst, voidstar));
     }
 }
 
@@ -837,10 +836,7 @@ T _mlc_read(Schema* schema, const std::string& json_str) {
     if (voidstar == NULL) {
         MLC_INTERNAL_ABORT("@read: the runtime failed without giving a reason");
     }
-    T* dummy = nullptr;
-    T result = from_voidstar(schema, voidstar, dummy);
-    shfree_cpp(voidstar);
-    return result;
+    return _mlc_from_voidstar_freed<T>(schema, voidstar);
 }
 
 // Decode a morloc packet held as bytes, exactly as an argument packet is
@@ -904,10 +900,7 @@ T _mlc_load(Schema* schema, const std::string& path) {
     if (voidstar == NULL) {
         MLC_INTERNAL_ABORT("@load: the runtime failed without giving a reason");
     }
-    T* dummy = nullptr;
-    T result = from_voidstar(schema, voidstar, dummy);
-    shfree_cpp(voidstar);
-    return result;
+    return _mlc_from_voidstar_freed<T>(schema, voidstar);
 }
 
 // -- Stream-handle wrappers -------------------------------------------------
@@ -1106,10 +1099,7 @@ T _mlc_ifile_walk(
         (uint64_t)packed.size(),
         &errmsg);
     if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-    T* dummy = nullptr;
-    T result = from_voidstar(schema, voidstar, dummy);
-    shfree_cpp(voidstar);
-    return result;
+    return _mlc_from_voidstar_freed<T>(schema, voidstar);
 }
 
 // @next: decode the IStream's current sub-packet as `[a]` where it lies
@@ -1147,10 +1137,7 @@ T _mlc_stream_layout(Schema* schema, int64_t handle) {
     char* errmsg = NULL;
     void* voidstar = mlc_stream_layout(handle, &errmsg);
     if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-    T* dummy = nullptr;
-    T result = from_voidstar(schema, voidstar, dummy);
-    shfree_cpp(voidstar);
-    return result;
+    return _mlc_from_voidstar_freed<T>(schema, voidstar);
 }
 
 // @stream: derive an IStream handle from an open IFile handle.
@@ -1542,16 +1529,6 @@ inline void _mlc_unlink_tmp(const std::string& path) {
     char* errmsg = NULL;
     mlc_unlink_tmp(path.c_str(), &errmsg);
     if (errmsg != NULL) { PROPAGATE_ERROR(errmsg) }
-}
-
-template <typename T>
-T _mlc_from_voidstar_freed(Schema* schema, void* voidstar) {
-    struct Freed {
-        void* p;
-        ~Freed() { shfree_cpp(p); }
-    } freed{voidstar};
-    T* dummy = nullptr;
-    return from_voidstar(schema, voidstar, dummy);
 }
 
 // @replay: call `fn` on every frame (sub-packet) of the stream, in order,

@@ -15,3 +15,7 @@
   `morloc_sortBy` (root-r/R/core.R:334-349) is O(n^2) comparator calls.
   Any rule that routes `sort` through `sortBy (<=)` (S2 ruling Q4) makes
   R's `sort` quadratic until it is a merge sort.
+
+- **Rust `unique` is quadratic.** [read, 2026-12-27] root-rust
+  `morloc_unique` (core.rs) scans the kept elements for each element. Its
+  elements need only `Eq`, so a hash or an order would need a new constraint.

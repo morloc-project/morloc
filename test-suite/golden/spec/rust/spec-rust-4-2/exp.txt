@@ -1,0 +1,7 @@
+"Blue"
+2
+"green"
+numbered: must number `Blue` as 2
+wide: must number `Blue` as 2
+owned: must be `Copy`
+extra: pattern `&Color::Grey` not covered

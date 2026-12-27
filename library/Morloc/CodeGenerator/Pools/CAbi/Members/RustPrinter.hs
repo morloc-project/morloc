@@ -56,6 +56,7 @@ module Morloc.CodeGenerator.Pools.CAbi.Members.RustPrinter
   , userFieldCopy
   , userFieldTake
   , userArmPattern
+  , printEnumChecks
   , printEnumImpls
   , tupled1
   , ClosureMarshal (..)
@@ -993,6 +994,12 @@ printVariantImpls params name armRef arms3 = vsep [toImpl, "", fromImpl]
         , "}"
         ]
 
+-- | The build-time checks of a user's enum against its morloc type (RUST-4).
+printEnumChecks :: MDoc -> EnumArms -> MDoc
+printEnumChecks name arms =
+  "::rustmorloc::check_mapped_enum!"
+    <> parens (name <> ":" <+> hcat (punctuate ", " [pretty c <+> "=" <+> pretty i | (c, i) <- armTags arms])) <> ";"
+
 -- | Emit @ToVoidstar@/@FromVoidstar@ for a @data@ type.
 --
 -- The value is one byte and fixed-width, so @shm_size@ is the schema width
@@ -1001,11 +1008,7 @@ printVariantImpls params name armRef arms3 = vsep [toImpl, "", fromImpl]
 printEnumImpls :: MDoc -> EnumArms -> MDoc
 printEnumImpls name arms = vsep [toImpl, "", fromImpl]
   where
-    -- Pairs each wire tag with the type's discriminant for it. They are
-    -- equal for a generated enum, but a user-mapped one may number its
-    -- variants otherwise, and the bulk path is taken only where they agree.
-    tagTable =
-      "&[" <> hcat (punctuate ", " [tupled [pretty i, "Self::" <> pretty c <+> "as u8"] | (c, i) <- armTags arms]) <> "]"
+    tagTable = "&[" <> hcat (punctuate ", " [pretty i | (_, i) <- armTags arms]) <> "]"
     toImpl =
       vsep
         [ "impl ::rustmorloc::ToVoidstar for" <+> name <+> "{"
@@ -1018,7 +1021,7 @@ printEnumImpls name arms = vsep [toImpl, "", fromImpl]
             , indent 4 "*dest = *self as u8;"
             , "}"
             , "unsafe fn write_array(xs: &[Self], elem: &::rustmorloc::Schema, dst: *mut u8) -> bool {"
-            , indent 4 ("::rustmorloc::byte_enum_write_array(xs, elem, dst," <+> tagTable <> ")")
+            , indent 4 ("::rustmorloc::byte_enum_write_array(xs, elem, dst)")
             , "}"
             ]
         , "}"

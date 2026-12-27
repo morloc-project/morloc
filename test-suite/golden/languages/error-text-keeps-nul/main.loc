@@ -1,0 +1,12 @@
+-- An error message holding a NUL byte keeps its text, with the NUL escaped.
+module main (boomy)
+
+import root-rust
+
+source Rust from "boom.rs" ("boom")
+
+boom :: Int -> Int
+
+--' Fail with a NUL in the message
+boomy :: Int -> Int
+boomy n = boom n

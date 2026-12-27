@@ -186,3 +186,13 @@ clause without testing it, so the match has no exit and a loop over enum
 values can be vectorized. Unsafe: an out-of-range value then takes the last
 clause, a wrong value rather than a failure. A tag read from the wire is
 checked in every build.
+
+### CPP-10 A mapped C++ enum numbers its constructors by their places
+Intent: ruled 2026-12-27
+Tests: spec-cpp-10-1
+Code: conforms 2026-12-27
+
+A C++ enum a `data` type is mapped to gives each constructor the number of its
+place in the morloc type, counting from zero, as C++ does unless told
+otherwise. One that numbers a constructor differently is a build error naming
+it: the number is the value's wire tag.
