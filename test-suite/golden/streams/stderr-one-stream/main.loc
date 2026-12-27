@@ -1,0 +1,36 @@
+-- A run writes one stream to stderr (SLOT-41). Opening it again after it was
+-- closed is refused, whichever pool opens it.
+module main (inPool, twoPools, one)
+
+import root-py
+import root-cpp
+
+source Py from "impl.py" ("three")
+source Cpp from "impl.hpp" ("four")
+
+three :: Int -> Int
+four :: Int -> Int
+
+put :: [Int] -> <IO> ()
+put xs = do
+  e <- @stderr :: <IO> OStream Int
+  @write 0 e xs
+  @close e
+
+inPool :: <IO> ()
+inPool = do
+  put [1, 2]
+  put [three 0]
+
+twoPools :: <IO> ()
+twoPools = do
+  put [1, three 0]
+  put [four 0]
+
+one :: <IO> ()
+one = do
+  e <- @stderr :: <IO> OStream Int
+  @write 0 e [1, 2]
+  @flush e
+  @write 0 e [three 0]
+  @close e

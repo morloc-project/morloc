@@ -21,6 +21,7 @@ module Morloc.CodeGenerator.Express
   , addNativeRecEntries
   , etaReduceForwarders
   , bareFoldSteps
+  , checkCallPools
   , polyFreeVars
   , recursiveTargetOf
   ) where
@@ -45,6 +46,7 @@ import Morloc.CodeGenerator.IFile
 import Morloc.CodeGenerator.Infer
 import qualified Morloc.Language as ML
 import Morloc.CodeGenerator.Namespace
+import qualified Morloc.CodeGenerator.NumericLiteral as NL
 import Morloc.Data.Doc
 import qualified Morloc.Data.Map as Map
 import qualified Morloc.LangRegistry as LR
@@ -178,6 +180,21 @@ bareFoldSteps scope (PolyHead lang m args body) = PolyHead lang m args (go lang 
           , map Just ins == map val bound ->
               exe
       _ -> go l x
+
+-- | Fail on a sourced function used in a pool that does not hold it (REAL-2).
+checkCallPools :: LR.LangRegistry -> PolyHead -> MorlocMonad ()
+checkCallPools reg (PolyHead lang0 _ _ body) = go lang0 body
+  where
+    go :: Lang -> PolyExpr -> MorlocMonad ()
+    go l e = case e of
+      PolyManifold l' _ _ _ b -> go l' b
+      PolyRemoteInterface l' _ _ _ b -> go l' b
+      PolyExe (Idx i _) (SrcCallP _ src)
+        | not (LR.coLocated reg (srcLang src) l) ->
+            MM.throwCompilerBugAt i $
+              "the" <+> pretty (ML.showLangName (srcLang src)) <+> "function" <+> squotes (pretty (srcName src))
+                <+> "is called in the" <+> pretty (ML.showLangName l) <+> "pool"
+      _ -> mapM_ (go l) (polySubExprs e)
 
 -- | Give every recursive manifold or shared specialization that a caller in
 -- its own pool reaches a native entry point, and record it.
@@ -679,11 +696,16 @@ expressCore (AnnoS (Idx midx (AppT (VarT v) (tyArgs -> ts))) (Idx cidx lang, arg
 -- TupS at a non-tuple head (user alias, including phantom-Nat aliases,
 -- and bare @VarT WrappedLL@ for @type WrappedLL = (Int, LL)@). Reduce
 -- one alias step and retry; same shape as the NamS reduce-and-retry.
-expressCore (AnnoS (Idx midx t) (Idx cidx lang, args) (TupS xs)) = do
+expressCore e@(AnnoS (Idx midx t) (Idx cidx lang, args) (TupS xs)) = do
   mayT <- evalGeneralStep (type2typeu t)
+  scope <- MM.getGeneralScope
   case mayT of
-    (Just t') -> expressCore (AnnoS (Idx midx (typeOf t')) (Idx cidx lang, args) (TupS xs))
-    Nothing -> MM.throwSourcedError midx $ "Invalid tuple form: " <> pretty t
+    Just t' -> expressCore (AnnoS (Idx midx (typeOf t')) (Idx cidx lang, args) (TupS xs))
+    Nothing
+      | isJust (TE.expandWireParent scope (type2typeu t)) ->
+          PolyHead lang midx [Arg i None | Arg i _ <- args] . PolyReturn
+            <$> expressPolyExprWrap lang (Idx cidx t) e
+      | otherwise -> MM.throwSourcedError midx $ "Invalid tuple form: " <> pretty t
 expressCore (AnnoS (Idx midx (NamT o v ps rs)) (Idx cidx lang, args) (NamS entries)) = do
   -- C3 invariant: the literal's key order must equal the declared
   -- schema's key order. Typecheck.hs reorders NamS against the
@@ -1252,6 +1274,17 @@ checkStringNul idx lang s
             <> "), or remove the NUL byte."
             <+> "See the allow_string_null field in the language's lang.yaml."
 
+-- | Refuse a numeric literal that its type, or the form the pool builds it
+-- in, does not hold (NUM-5).
+checkNumericFits :: Int -> Int -> Lang -> Type -> NL.NumLitSrc -> MorlocMonad ()
+checkNumericFits litIx midx lang userT src = do
+  scope <- MM.getGeneralScope
+  let wireTU = TE.wireParentRoot scope (type2typeu userT)
+      wireTV = extractKey wireTU
+  packed <- maybePackableWrap midx lang userT (typeOf wireTU)
+  FV _ form <- inferConcreteVar lang (Idx midx (if isJust packed then wireTV else extractKey (type2typeu userT)))
+  NL.checkPoolLiteral litIx lang src wireTV form
+
 dispatchPrimLit ::
   Int ->                  -- midx
   Lang ->
@@ -1653,9 +1686,11 @@ expressPolyExpr fr pl pc (AnnoS (Idx midx (EffectT _ innerT)) c e)
     isPureDataLit LogS{}  = True
     isPureDataLit UniS    = True
     isPureDataLit _       = False
-expressPolyExpr _ _ _ (AnnoS (Idx midx t@(VarT v)) (Idx cidx lang, _) (RealS _ x)) =
+expressPolyExpr _ _ _ (AnnoS (Idx midx t@(VarT v)) (Idx cidx lang, _) (RealS litIx x)) = do
+  checkNumericFits litIx midx lang t (NL.RealSrc x)
   dispatchPrimLit midx lang t v (\tv -> PolyReal (Idx cidx tv) x)
-expressPolyExpr _ _ _ (AnnoS (Idx midx t@(VarT v)) (Idx cidx lang, _) (IntS _ x)) =
+expressPolyExpr _ _ _ (AnnoS (Idx midx t@(VarT v)) (Idx cidx lang, _) (IntS litIx x)) = do
+  checkNumericFits litIx midx lang t (NL.IntSrc x)
   dispatchPrimLit midx lang t v (\tv -> PolyInt (Idx cidx tv) x)
 expressPolyExpr _ _ _ (AnnoS (Idx midx t@(VarT v)) (Idx cidx lang, _) (LogS x)) =
   dispatchPrimLit midx lang t v (\tv -> PolyLog (Idx cidx tv) x)
@@ -1797,7 +1832,7 @@ expressPolyExpr _ parentLang pc (AnnoS (Idx midx (AppT (VarT v) (tyArgs -> ts)))
 -- through @morloc_packMatrix@ to become an @mlc::Tensor2<double>@
 -- before the call). Without the pack wrap, the codegen would hand
 -- the tuple directly to a function expecting the wrapped native.
-expressPolyExpr _ pl pc (AnnoS (Idx midx t) c@(Idx cidx lang, _) e@(TupS _)) = do
+expressPolyExpr _ pl pc (AnnoS (Idx midx t) c@(Idx cidx lang, args) e@(TupS _)) = do
   scope <- MM.getGeneralScope
   case TE.expandWireParent scope (type2typeu t) of
     Just t' -> do
@@ -1807,6 +1842,7 @@ expressPolyExpr _ pl pc (AnnoS (Idx midx t) c@(Idx cidx lang, _) e@(TupS _)) = d
         Just src -> do
           expressPolyExprWrap lang (Idx cidx bodyT) (AnnoS (Idx midx bodyT) c e)
             >>= packLiteral midx lang bodyT t src
+            >>= expressContainer pc (Idx midx pl) (Idx cidx lang) args
         Nothing -> expressPolyExprWrap pl pc (AnnoS (Idx midx bodyT) c e)
     Nothing -> MM.throwSourcedError midx "Expected a tuple type"
 expressPolyExpr _ parentLang pc (AnnoS (Idx midx (NamT o v ps rs)) (Idx cidx lang, args) (NamS entries)) = do

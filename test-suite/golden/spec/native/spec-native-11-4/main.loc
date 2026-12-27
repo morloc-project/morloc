@@ -1,0 +1,27 @@
+-- An integer given to an overloaded C++ function reaches its parameter
+-- unchanged or is refused, whatever the other overloads take.
+module main (string, vector, optional, sign, width, default, template, last, floating)
+
+import root-cpp
+
+source Cpp from "f.hpp" ("byString", "byVector", "byOptional", "bySign", "byWidth", "dflt", "tmpl", "second", "real" as realOf)
+
+byString :: I64 -> I64
+byVector :: I64 -> I64
+byOptional :: I64 -> I64
+bySign :: I64 -> I64
+byWidth :: I64 -> I64
+dflt :: I64 -> I64
+tmpl :: I64 -> I64
+second :: Str -> I64 -> I64
+realOf :: I64 -> Real
+
+string x = byString x
+vector x = byVector x
+optional x = byOptional x
+sign x = bySign x
+width x = byWidth x
+default x = dflt x
+template x = tmpl x
+last x = second "a" x
+floating x = realOf x

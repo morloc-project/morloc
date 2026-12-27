@@ -195,6 +195,20 @@ the user's input is never shown as theirs: the report names the input it
 came from, or omits the path. An internal failure while reading an
 argument is not reported as a fault in the argument.
 
+### CLI-24 The rows of `@form list` have no header
+Intent: ruled 2026-12-26
+Tests: spec-cli-24-1
+Code: conforms 2026-12-27
+
+Each line is a value, and a delimited row gives a record's fields, or a
+tuple's elements, by position. A first delimited row whose cells are the
+record's field names, each once and in any order, is refused as a header:
+the names are compared without the spaces around them and without case. The
+error names `@form table`, which reads columns by name. A value whose fields
+hold those very names is written as a JSON line. A header that renames or
+omits a column, or stands above rows of tuples, has no names to compare: it
+is read as a row, and fails only where a cell does not fit its type.
+
 ### CLI-21 A byte list is one item
 Intent: ruled 2026-12-07
 Tests: spec-cli-21-1

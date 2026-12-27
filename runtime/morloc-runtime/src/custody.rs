@@ -1,6 +1,6 @@
 //! The custodian of written streams (model/runtime/streams.md, SLOT-10..16).
 
-use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::time::Duration;
 
 use morloc_runtime_types::shm_types::{RelPtr, RELNULL};
@@ -41,6 +41,24 @@ const WAIT_SLICE: Duration = Duration::from_millis(100);
 const SPIN: Duration = Duration::from_micros(50);
 // SLOT-19: how often a waiting custodian re-checks its closer
 const RELEASE_CHECK: Duration = Duration::from_millis(20);
+
+// SLOT-41
+static ONE_STDERR_STREAM: AtomicBool = AtomicBool::new(false);
+static STDERR_STREAMED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn one_stderr_stream(on: bool) {
+    ONE_STDERR_STREAM.store(on, Ordering::Release);
+}
+
+pub(crate) fn admit_stderr_stream() -> Result<(), MorlocError> {
+    if ONE_STDERR_STREAM.load(Ordering::Acquire) && STDERR_STREAMED.swap(true, Ordering::AcqRel) {
+        return Err(MorlocError::Other(
+            "@stderr: this run has already written its one stderr stream; write every batch to that \
+             stream before closing it".into(),
+        ));
+    }
+    Ok(())
+}
 
 #[repr(C)]
 pub(crate) struct Entry {
@@ -1335,6 +1353,11 @@ mod c_abi {
                 -1
             }
         }
+    }
+
+    #[no_mangle]
+    pub extern "C" fn morloc_custody_one_stderr_stream(on: bool) {
+        super::one_stderr_stream(on)
     }
 
     #[no_mangle]

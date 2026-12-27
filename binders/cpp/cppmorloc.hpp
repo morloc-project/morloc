@@ -687,10 +687,31 @@ struct checked_num {
 };
 template<typename T> checked_num(const T&) -> checked_num<T>;
 
-template<bool Checked, typename T>
+// The first of the number types that a call takes braced, so without
+// narrowing, as the argument that Probe stands for; void if it takes none.
+template<typename Probe, typename... Us>
+struct first_taken { using type = void; };
+template<typename Probe, typename U, typename... Us>
+struct first_taken<Probe, U, Us...> {
+    using type = typename std::conditional_t<Probe{}(std::type_identity<U>{}), std::type_identity<U>, first_taken<Probe, Us...>>::type;
+};
+
+// A number argument of a call. Where C++ picks between overloads no type
+// asks for the checked value, so the parameter's type is found by the
+// number types the call takes; a call that takes none in braces deduces the
+// type it is given.
+template<bool Checked, typename Probe, typename T>
 decltype(auto) number_arg(T&& v) {
-    if constexpr (Checked) return checked_num<std::remove_cvref_t<T>>{v};
-    else return static_cast<T&&>(v);
+    using V = std::remove_cvref_t<T>;
+    if constexpr (Checked) {
+        return checked_num<V>{v};
+    } else if constexpr (Probe{}(std::type_identity<V>{})) {
+        return static_cast<T&&>(v);
+    } else {
+        using U = typename first_taken<Probe, int64_t, uint64_t, int32_t, uint32_t, int16_t, uint16_t, int8_t, uint8_t, double, float, bool>::type;
+        if constexpr (std::is_void_v<U>) return static_cast<T&&>(v);
+        else return static_cast<U>(checked_num<V>{v});
+    }
 }
 
 // REC-8: whether a field of type F of a user's struct may hold a value of

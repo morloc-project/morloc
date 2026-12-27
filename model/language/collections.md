@@ -65,3 +65,54 @@ the type of `t` is not yet known, `.i t` makes it a tuple of more than `i`
 elements whose element `i` is the result; every other use of `t` must agree,
 so `t` cannot also be a record, a function or an element of itself. A setter
 `.(.i = e) t` requires `e` to have the type of element `i`.
+
+### COLL-8 A newtype of a list may declare a rule its wire form keeps
+Intent: open
+Code: unaudited
+
+The rules of COLL-5 and COLL-6 belong to the type, not to the functions that
+build its native form, since a value may be read, passed on and written
+without reaching one. Proposed:
+
+- One rule: the wire list is strictly ascending by key (DERIV-3), and of
+  several elements with one key the last is kept. The key of a map is the
+  first element of each pair; the key of a set is the whole element. A
+  newtype whose body is a list may declare it:
+
+  ```morloc
+  newtype Map a b = [(a, b)] keyed
+  newtype Set a = [a] distinct
+  ```
+
+- The rule is part of the type's schema, a modifier on the list's code as a
+  fixed length is, and not a `<hint>`, which FMT-12 drops where two types are
+  compared. A reader that does not know it refuses the schema.
+- A value is brought to its rule where it is read from outside the program,
+  where a pool writes it (an argument, a result, a callback's argument or
+  result, a stream element, a saved value), and where a literal or `@default`
+  makes it. A derived `pack` applies it too, or deriving `Packable` is refused
+  for such a type (NEWT-7, NEWT-10).
+- Data stored as the plain list reads as the ruled type by applying the rule,
+  and data stored under the rule reads as the plain list unchanged; WIRE-16
+  must then allow this pair. An `IFile` of one ruled value over a file of the
+  plain list is refused, since the rule needs the whole value.
+- Nested types are brought to their rules innermost first. The check is one
+  scan of adjacent keys; only a value that breaks the rule is copied.
+- A key type with no order (a function, a handle, a table) is refused at
+  build.
+
+Open:
+
+- Pair order. Sorting makes equal maps hash alike in every language, but a
+  Python or R map loses its insertion order when it crosses, and DERIV-4's
+  example no longer holds. Keeping the first position of a repeated key
+  instead leaves two equal maps with different wire forms, so a set of maps
+  breaks COLL-6.
+- Float keys, nested ones included. Native containers merge `-0.0` with `0.0`,
+  which DERIV-3 holds apart, and disagree on NaN. Rewriting the bits breaks
+  WIRE-7; comparing them as equal without rewriting breaks COLL-6. Refusing
+  them at build is sound but rejects `Set Real`.
+- Whether a pool's value is checked where the pool writes it, at the cost of a
+  scan per send, or trusted.
+- The spelling of the declaration, and whether a newtype over a ruled type
+  inherits its rule.

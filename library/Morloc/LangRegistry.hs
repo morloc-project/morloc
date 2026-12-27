@@ -34,6 +34,8 @@ module Morloc.LangRegistry
   , registryAllowStringNull
   , registryNulLanguages
   , registryForkWorkers
+  , IntegerHold (..)
+  , registryIntegerHolds
   , registryMakeExtension
   , registryMakeSourcePoolName
   , parseLangYamlFile
@@ -86,8 +88,25 @@ data LangRegistryEntry = LangRegistryEntry
   , lreHost :: !(Maybe Text)
   -- | The record kinds the language generates definitions for (GEN-2).
   , lreTypeKinds :: !TypeKinds
+  -- | The integers a type of the language holds unchanged, by its native
+  -- name or by the morloc type it stands for. A type with no entry has no
+  -- limit of its own.
+  , lreIntegerHolds :: !(Map Text IntegerHold)
   }
   deriving (Show)
+
+-- | The integers a native type holds unchanged: those of a range, or those a
+-- double represents exactly.
+data IntegerHold = HoldsRange Integer Integer | HoldsDouble
+  deriving (Show, Eq)
+
+instance Aeson.FromJSON IntegerHold where
+  parseJSON (Aeson.String "double") = return HoldsDouble
+  parseJSON v = do
+    bounds <- Aeson.parseJSON v
+    case bounds of
+      [lo, hi] | lo <= hi -> return (HoldsRange lo hi)
+      _ -> fail "an entry of integer_holds is `double` or a pair [least, greatest]"
 
 -- | A language's record kinds and its default kind (GEN-2), from the
 -- @generated_types@ section of its lang.yaml.
@@ -252,6 +271,13 @@ registryNulLanguages = Map.keys . Map.filter (\e -> lreAllowStringNull e && isNo
 registryForkWorkers :: LangRegistry -> Text -> Maybe Bool
 registryForkWorkers reg name = lreForkWorkers <$> lookupLang name reg
 
+-- | What a language's type holds, as its native name and as the morloc type
+-- it stands for say it.
+registryIntegerHolds :: LangRegistry -> Text -> [Text] -> Maybe [IntegerHold]
+registryIntegerHolds reg name types = holds <$> lookupLang name reg
+  where
+    holds entry = [h | t <- types, Just h <- [Map.lookup t (lreIntegerHolds entry)]]
+
 registryMakeExtension :: LangRegistry -> Text -> String
 registryMakeExtension reg name = case Map.lookup name (lrEntries reg) of
   Just entry -> lreExtension entry
@@ -275,6 +301,7 @@ data LangYamlMeta = LangYamlMeta
   , lymForkWorkers :: Bool
   , lymHost :: Maybe Text
   , lymTypeKinds :: TypeKinds
+  , lymIntegerHolds :: Map Text IntegerHold
   }
   deriving (Show)
 
@@ -283,7 +310,7 @@ data LangYamlMeta = LangYamlMeta
 langYamlMetaKeys :: [Text]
 langYamlMetaKeys =
   [ "name", "extension", "aliases", "is_compiled", "run_command", "serial_type", "preamble"
-  , "allow_string_null", "fork_workers", "host", "generated_types", "build"
+  , "allow_string_null", "fork_workers", "host", "generated_types", "integer_holds", "build"
   ]
 
 instance Aeson.FromJSON LangYamlMeta where
@@ -303,6 +330,7 @@ instance Aeson.FromJSON LangYamlMeta where
       <*> o .:? "fork_workers" .!= False
       <*> o .:? "host"
       <*> o .:? "generated_types" .!= noTypeKinds
+      <*> o .:? "integer_holds" .!= Map.empty
 
 newtype LanguagesYaml = LanguagesYaml {lysLanguageOrder :: [Text]}
   deriving (Show)
@@ -322,6 +350,7 @@ entryFromYaml ly =
     , lreForkWorkers = lymForkWorkers ly
     , lreHost = lymHost ly
     , lreTypeKinds = lymTypeKinds ly
+    , lreIntegerHolds = lymIntegerHolds ly
     }
 
 -- | Parse a lang.yaml file from the filesystem, returning (canonical name, extension)

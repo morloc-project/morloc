@@ -198,7 +198,7 @@ pub fn derive_istream(ifile_handle: i64) -> Result<i64, MorlocError> {
 }
 
 /// The device and inode a handle's file had when it was opened.
-pub(super) fn handle_file_identity(handle: i64) -> Result<(u64, u64), MorlocError> {
+pub(crate) fn handle_file_identity(handle: i64) -> Result<(u64, u64), MorlocError> {
     let (gen_claim, slot_idx) = unpack_handle(handle);
     let slot = slot_ref(slot_idx).ok_or_else(|| MorlocError::Other(format!(
         "stream handle {:#x}: slot index {} out of range", handle, slot_idx,
@@ -206,6 +206,11 @@ pub(super) fn handle_file_identity(handle: i64) -> Result<(u64, u64), MorlocErro
     versioned_read(slot, gen_claim, |s| Ok((s.file_dev.get(), s.file_ino.get())))?.ok_or_else(|| {
         MorlocError::Other(format!("stream handle {:#x}: the stream was closed", handle))
     })
+}
+
+/// Run `f` on the bytes this process maps for an open file handle.
+pub(crate) fn with_mapped_file<R>(handle: i64, f: impl FnOnce(AbsPtr, u64) -> Result<R, MorlocError>) -> Result<R, MorlocError> {
+    with_process_local_slot(handle, |local, _| f(local.mmap_ptr, local.mmap_size))
 }
 
 /// Batched suballoc-size lookup over a slice of shared-registry handles.

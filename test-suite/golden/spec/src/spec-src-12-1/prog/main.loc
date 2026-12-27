@@ -1,0 +1,20 @@
+-- SRC-12: a program loads the source files its build recorded, whatever files
+-- of the same names lie where it is run.
+module srcpaths (py, r)
+
+import root-py
+import root-r
+
+source Py from "deep/own.py" ("own" as ownPy)
+source R from "deep/own.R" ("own" as ownR)
+
+ownPy :: Str -> Str
+ownR :: Str -> Str
+
+--' What the Python files say
+py :: Str -> Str
+py x = ownPy x
+
+--' What the R files say
+r :: Str -> Str
+r x = ownR x

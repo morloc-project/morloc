@@ -78,12 +78,12 @@ its text). To be resolved together in the macro-expansion refactor.
   `Option<Arc<Counted>>` from a value still needed clones the `Counted`: the
   reader wants `&Option<Counted>`, which is not in memory. A parameter written
   `Option<&T>` could be lent it with no copy.
-- **An overloaded C++ function can still narrow an argument.** [read,
-  2026-12-24] Deviates from NATIVE-11. cppSourcedCall (Cpp.hs) checks an
-  argument where C++ can tell the parameter's type from the call. With
-  `int f(int)` and `int f(const std::string&)` both declared, it may not, and
-  an `I64` then reaches `f(int)` as C++ converts it.
 - **A Rust function returning `Result` with another error type needs a
   wrapper.** [reproduced, 2026-12-24] Gap in RUST-7. `fn f(x: &str) ->
   Result<i64, ParseIntError>` for `Str -> Try Str Int` fails with E0277: only
   `String` is an error. Any `E: Display` could become the message.
+- **A generic Rust function given a 64-bit integer or an `Int` does not
+  build.** [reproduced, 2026-12-26] Gap in NATIVE-11 and RUST-4. `pub fn
+  ident<T>(x: T) -> T` sourced at `I64 -> I64` (also `U64`, `Int`) fails with
+  E0283, type annotations needed, at the call's number conversion; `I8` and
+  `F32` build. A concrete `fn(i64) -> i64` builds.

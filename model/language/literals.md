@@ -32,7 +32,9 @@ Intent: open
 Code: unaudited
 
 A literal that does not fit the type it is written into is rejected
-(NUM-5), but only when code is generated, so `morloc typecheck` accepts it. Candidates:
+(NUM-5), but only when code is generated, so `morloc typecheck` accepts it,
+and so does `morloc make` when the literal is in code dropped before then.
+Candidates:
 (a) it is a type error whenever the type is known at typechecking;
 (b) it is a realization error, raised only for the precision the literal is
 realized at.

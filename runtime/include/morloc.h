@@ -1418,7 +1418,7 @@ uint8_t* make_data_packet_from_flat(const uint8_t* flat, size_t flat_size, const
 // per-language pool `_get_value` implementations to detect stream
 // indirection targets (nexus emits FILE+DATA for stream files, and
 // the language runtime discriminates here whether to slurp via
-// get_morloc_data_packet_value or iterate via mlc_open_istream/mlc_next).
+// get_morloc_data_packet_value or iterate via mlc_open_finished_istream/mlc_next).
 int32_t file_is_stream_packet(const char* path);
 uint8_t* make_fail_packet(const char* failure_message);
 uint8_t* make_pipe_closed_packet(const char* failure_message);
@@ -1917,6 +1917,9 @@ int64_t mlc_open_ostream(const Schema* schema, const char* path, ERRMSG);
 // declaring the schema so the nexus guards the incoming stream, and
 // rejecting an IFile open of stdin (a pipe is not seekable).
 int64_t mlc_open_istream(const Schema* schema, const char* path, ERRMSG);
+// As mlc_open_istream, for a whole-list argument: a file without a final
+// footer is refused (SLOT-29).
+int64_t mlc_open_finished_istream(const Schema* schema, const char* path, ERRMSG);
 int64_t mlc_open_channel(const Schema* schema, ERRMSG);
 bool mlc_settle(int64_t handle, ERRMSG);
 bool mlc_spawn(const char* socket_path, uint32_t mid, const uint8_t* const* args, size_t nargs, int64_t handle, ERRMSG);

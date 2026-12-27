@@ -14,6 +14,34 @@ generated_types:
     default: struct
     kinds:
       struct: { form: struct, legacy: [struct] }
+# The integers each type holds; a literal outside is refused (NUM-5).
+integer_holds:
+  int8_t: [-128, 127]
+  int16_t: [-32768, 32767]
+  int32_t: [-2147483648, 2147483647]
+  int64_t: [-9223372036854775808, 9223372036854775807]
+  uint8_t: [0, 255]
+  uint16_t: [0, 65535]
+  uint32_t: [0, 4294967295]
+  uint64_t: [0, 18446744073709551615]
+  short: [-32768, 32767]
+  int: [-2147483648, 2147483647]
+  long: [-9223372036854775808, 9223372036854775807]
+  "long long": [-9223372036854775808, 9223372036854775807]
+  unsigned: [0, 4294967295]
+  "unsigned int": [0, 4294967295]
+  "unsigned long": [0, 18446744073709551615]
+  "unsigned long long": [0, 18446744073709551615]
+  size_t: [0, 18446744073709551615]
+  "std::int8_t": [-128, 127]
+  "std::int16_t": [-32768, 32767]
+  "std::int32_t": [-2147483648, 2147483647]
+  "std::int64_t": [-9223372036854775808, 9223372036854775807]
+  "std::uint8_t": [0, 255]
+  "std::uint16_t": [0, 65535]
+  "std::uint32_t": [0, 4294967295]
+  "std::uint64_t": [0, 18446744073709551615]
+  "std::size_t": [0, 18446744073709551615]
 # A sourced symbol is a C++ identifier (allowing ::) or operator.
 ldNamePattern: "[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*"
 ldOperatorPattern: "[-!%&*+./<=>^|~]+"

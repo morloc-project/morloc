@@ -116,8 +116,8 @@ language, its `unpack` there is free (NEWT-7).
 
 ### NATIVE-11 A native form holds a value exactly or refuses it
 Intent: ruled 2026-12-24
-Tests: spec-native-11-1, spec-native-11-2, spec-native-11-3
-Code: conforms 2026-12-24
+Tests: spec-native-11-1, spec-native-11-2, spec-native-11-3, spec-native-11-4
+Code: conforms 2026-12-27
 
 A value of morloc type `T` that reaches, or leaves, a native form of `T` in
 C++ or Rust is unchanged, or the program fails with an error. An integer type
@@ -132,4 +132,6 @@ A C++ function may take or return a number in another type than the native form
 of its morloc type. An integer is then checked on its way in and out, and a
 number that crosses between an integer and a floating type must be exact. A
 parameter of a narrower floating type than its argument, or a `bool` parameter
-given a number, does not build.
+given a number, does not build. This holds of an overloaded function too: where
+C++ would narrow the argument, it is checked against the widest number type
+the call takes, integers before floating types.

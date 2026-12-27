@@ -1322,6 +1322,32 @@ fn row_json(cells: &[&str], line: usize, row: &crate::schema::Schema) -> Result<
     assemble_row_json(&fields, row)
 }
 
+/// Whether a row's cells are the names of a record's fields, each once, in
+/// any order, ignoring case and surrounding space.
+fn names_the_fields<S: AsRef<str>>(cells: &[S], row: &crate::schema::Schema) -> bool {
+    if row.serial_type != crate::schema::SerialType::Map || row.keys.len() != cells.len() {
+        return false;
+    }
+    let sorted = |names: Vec<String>| {
+        let mut names = names;
+        names.sort();
+        names
+    };
+    sorted(cells.iter().map(|c| c.as_ref().trim().to_lowercase()).collect())
+        == sorted(row.keys.iter().map(|k| k.to_lowercase()).collect())
+}
+
+fn header_row_error(line: usize, cells: &[&str]) -> MorlocError {
+    MorlocError::Other(format!(
+        "form: list: line {}: the first row (`{}`) is a column-name header, and `@form list` \
+         rows have none: their cells are the record's fields in the order declared. Read the \
+         file with `@form table`, which binds columns by name, or remove the header. A record \
+         that holds these values is given as JSON, one object per line.",
+        line,
+        cells.join(", "),
+    ))
+}
+
 /// The elements of inline `@form list` input, each with the line it
 /// starts on. Each line is one element. For a tuple or record element, a
 /// first line that is not a JSON value makes the input delimited rows,
@@ -1368,6 +1394,10 @@ fn inline_list_parts(
         let texts: Vec<std::borrow::Cow<str>> =
             rec.cells.iter().map(|c| String::from_utf8_lossy(&c.text)).collect();
         let cells: Vec<&str> = texts.iter().map(|c| c.as_ref()).collect();
+        // CLI-24
+        if out.is_empty() && names_the_fields(&cells, elem) {
+            return Err((rec.line, header_row_error(rec.line, &cells)));
+        }
         out.push((rec.line, row_json(&cells, rec.line, elem).map_err(|e| (rec.line, e))?));
     }
     Ok(out)
@@ -1728,6 +1758,9 @@ fn augment_with_header_hint(
         },
         Err(_) => return err,
     };
+    if names_the_fields(&owned, row_schema) {
+        return err;
+    }
     let looks_like_header = owned
         .iter()
         .zip(row_schema.parameters.iter())
@@ -1969,8 +2002,8 @@ unsafe fn load_text_file(
 }
 
 /// Load a stream packet given as a list argument, taking `data`, its bytes,
-/// which came from `path`. A regular file is read as an IStream reads it; a
-/// pipe's stream must have ended with a final footer (SLOT-29).
+/// which came from `path`. The stream must have ended with a final footer
+/// (SLOT-29).
 unsafe fn load_stream_argument(
     path: &str,
     data: *mut u8,
@@ -4697,6 +4730,26 @@ mod list_form_tests {
                 Err(e) => assert!(e.contains("line 2") && !e.contains("column-name header"), "{e}"),
                 Ok(v) => panic!("expected an error, got {v}"),
             }
+        }
+    }
+
+    // CLI-24
+    #[test]
+    fn a_list_refuses_a_first_row_of_the_field_names() {
+        let _shm = crate::own_test_registry();
+        let _arena = crate::eval_arena::enter().unwrap();
+        // record {name :: Str, chrom :: Str}
+        let gene = "am24names5chroms";
+        unsafe {
+            for header in ["name,chrom", "chrom,name", "Chrom, NAME", "chrom\tname", "\"chrom\",\"name\"", "\u{feff}chrom,name"] {
+                refused_at(read_list(gene, &format!("{header}\nchr17,tp53\n")), &["line 1", "column-name header", "@form table"]);
+            }
+            refused_at(read_list(gene, "\nchrom,name\nchr17,tp53\n"), &["line 2", "column-name header"]);
+            assert_eq!(read_list(gene, "name,tp53\n").unwrap(), "[{\"name\":\"name\",\"chrom\":\"tp53\"}]");
+            assert_eq!(read_list(gene, "name,name\n").unwrap(), "[{\"name\":\"name\",\"chrom\":\"name\"}]");
+            assert_eq!(read_list(gene, "tp53,chr17\nname,chrom\n").unwrap(),
+                "[{\"name\":\"tp53\",\"chrom\":\"chr17\"},{\"name\":\"name\",\"chrom\":\"chrom\"}]");
+            assert_eq!(read_list(gene, "{\"name\":\"name\",\"chrom\":\"chrom\"}\n").unwrap(), "[{\"name\":\"name\",\"chrom\":\"chrom\"}]");
         }
     }
 

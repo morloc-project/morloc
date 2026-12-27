@@ -90,7 +90,7 @@ here touch locks and ownership: model first.
   footer until its first batch, and the custodian overwrites its last
   footer with each new batch. So a stream file cut short, or one whose
   writer was killed or discarded it, still reads as complete through an
-  IStream and `@load` (IFile and `file --validate` refuse it).
+  IStream (`@load`, IFile and `file --validate` refuse it).
   lib/biolib rnaseq R23 hit it, and keeps the check in a separate
   `knownIssues` export.
   Needs a TLA+ model before any fix (tla/, beside StreamQueue.tla): a
@@ -116,12 +116,6 @@ here touch locks and ownership: model first.
   the parent's count; the child replaces the inherited caches without
   subtracting it, so its room under `MORLOC_IFILE_CACHE_BYTES` stays low and
   it caches (and decodes ahead, SLOT-26) less, possibly nothing. Speed only.
-- **Several slots in one process may decode the same offsets ahead after a
-  reset.** [read] `reset_istream_cursor` releases only the resetting slot's
-  sub-packets decoded ahead (SLOT-26); another slot of the process keeps
-  its own, and a later pass may decode the same offsets again. Both copies
-  are correct and counted against the bound; they hold room until the
-  cursor passes them.
 - **A raised stream depth reaches a waiting producer only at its wait
   slice.** [read] Against SLOT-22's discipline (a waker moves the word it
   wakes on). When streams end, `CustodyQueue::set_cap` (custody.rs) raises
@@ -221,21 +215,6 @@ here touch locks and ownership: model first.
   morloc_mlc_side_next (rmorloc.c ~3595, the fold side replay) has the
   same shape: an R error in from_voidstar longjmps past its shfree.
 
-- **A second `@stderr` stream in one run loses the first.** [reproduced,
-  2026-11-18] Gap: no item says what several stdio opens in one run make
-  (SLOT-16 covers the queue only). In one-shot mode the stderr branch of
-  morloc-nexus/src/stdio_server.rs (~716-724) never resets `header_done`;
-  only stdout does, in `finish_logical_packet` (~1025). A command that
-  opens `@stderr :: OStream Int`, writes `[1, 2]`, closes, then opens it
-  again and writes `[3]` (`./nexus -f packet @ twoErr 2> err.pkt`) leaves a
-  file that `morloc-nexus file --validate` reads as final, closed, one
-  sub-packet, one element: the first stream's two elements are silently
-  dropped. Readers disagree: `@load` of the same file gives `[1,2]`, so the
-  second stream is what is lost there. The same shape on `@stdout` reads
-  back as two sub-packets, three elements (`[1,2,3]`). Repro (root-py, no sources):
-  `twoErr :: <IO> ()`, `twoErr = do { e <- @stderr :: <IO> OStream Int;
-  @write 0 e [1, 2]; @close e; e2 <- @stderr :: <IO> OStream Int;
-  @write 0 e2 [3]; @close e2 }`.
 - **Pool text shares fd 2 (and fd 1) with typed stdio streams.** [read,
   2026-11-19] Gap: no item says who owns the process's stdio fds. Pools
   inherit fd 1 and fd 2 and write raw text there (prints, tracebacks,

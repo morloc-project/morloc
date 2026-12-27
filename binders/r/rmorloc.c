@@ -4088,7 +4088,7 @@ static SEXP read_packet(SEXP packet_r, SEXP schema_r, SEXP check_nul_r) { MAYFAI
         path[payload_len] = '\0';
         if (file_is_stream_packet(path)) {
             char* open_err = NULL;
-            int64_t handle = mlc_open_istream(r_schema(schema_r, __func__), path, &open_err);
+            int64_t handle = mlc_open_finished_istream(r_schema(schema_r, __func__), path, &open_err);
             if (open_err) {
                 char msg[512];
                 snprintf(msg, sizeof(msg), "stream ingest: %s", open_err);

@@ -47,7 +47,7 @@ import Morloc.CodeGenerator.Docstrings (processDocstrings)
 import Morloc.CodeGenerator.EffectBoundary (checkEffectBoundaries, insertEffectBoundaries)
 import Morloc.CodeGenerator.Emit (TranslateFn, checkManifoldIds, emit, pool)
 import Morloc.CodeGenerator.StaticArgs (specializeStaticArgs)
-import Morloc.CodeGenerator.Express (express, addCacheWraps, addDebugWraps, addLoopWraps, addNativeRecEntries, etaReduceForwarders, bareFoldSteps)
+import Morloc.CodeGenerator.Express (express, addCacheWraps, addDebugWraps, addLoopWraps, addNativeRecEntries, etaReduceForwarders, bareFoldSteps, checkCallPools)
 import Morloc.CodeGenerator.LambdaEval (applyNexusLambdas, bindHeldOperands, finishPoolLambdas, reducePoolLambdas, unfoldKnownCalls)
 import Morloc.CodeGenerator.Namespace (Arg, PolyHead (..), SerialManifold)
 import qualified Morloc.CodeGenerator.Nexus as Nexus
@@ -289,6 +289,7 @@ lowerPools rASTs = do
   MM.modify' (\s -> s { stateManifoldLang = langMap })
   reg <- MM.gets stateLangRegistry
   mapM (\r -> expressRoot r >>= checkHeadLang langMap) paramRASTs
+    >>= mapM (\h -> checkCallPools reg h >> return h)
     -- Wrap each cache:true manifold's body in a 'PolyCacheBody'.
     >>= mapM addCacheWraps
     -- When 'stateDebugTrace' (--debug), wrap every foreign-call

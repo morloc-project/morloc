@@ -298,6 +298,8 @@ morloc-runtime/write_behind.rs::-::Service.queue	instance
 morloc-runtime/write_behind.rs::-::Service.ready	instance		
 morloc-runtime/write_behind.rs::-::SERVICE	reset		
 morloc-runtime/custody.rs::-::STDIO_SINK	lazy		
+morloc-runtime/custody.rs::-::ONE_STDERR_STREAM	exec-only		
+morloc-runtime/custody.rs::-::STDERR_STREAMED	exec-only		
 morloc-runtime/custody.rs::-::HOSTED	reset		
 morloc-runtime/custody.rs::-::HOST_GENERATION	fork-scoped		
 morloc-runtime/custody.rs::-::TEST_SOCK	test-only		
@@ -384,6 +386,8 @@ morloc-nexus/view.rs::-::STDIN_TEMP_FILES	exec-only
 morloc-nexus/view.rs::-::STDIN_ATEXIT_REGISTERED	exec-only		
 morloc-runtime/fork_policy.rs::a_fork_from_a_thread_local_destructor_completes::LATE	test-only		
 morloc-runtime/handle_scan.rs::-::BATCH_PATHS	thread		
+morloc-runtime/key_files.rs::-::HASHED	thread		
+morloc-runtime/key_files.rs::-::WATCHED	thread		
 morloc-runtime/test_support.rs::-::SHM_TEST_ARENA	test-only		
 morloc-runtime/panic_ffi.rs::-::EXIT	startup		
 morloc-runtime/role.rs::-::ROLE	startup		

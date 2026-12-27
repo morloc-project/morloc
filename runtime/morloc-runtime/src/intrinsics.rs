@@ -446,6 +446,19 @@ pub(crate) unsafe fn mlc_open_istream(
     })
 }
 
+/// A stream file given as the list `schema` is the root of, for a pool that
+/// decodes it batch by batch.
+pub(crate) unsafe fn mlc_open_finished_istream(
+    schema: *const CSchema,
+    path: *const c_char,
+    errmsg: *mut *mut c_char,
+) -> i64 {
+    wrap_c_call(errmsg, -1, || {
+        let root = root_arg(schema, "mlc_open_finished_istream");
+        crate::stream::open_dispatch_finished_istream(utf8_arg(path, "mlc_open_finished_istream", "path")?, root)
+    })
+}
+
 /// `@open path :: <IO> (IFile a)`: `schema` is the root of `a`, which
 /// the file's stored schema must match.
 pub(crate) unsafe fn mlc_open_ifile(
@@ -2002,6 +2015,11 @@ mod c_abi {
     #[no_mangle]
     pub unsafe extern "C" fn mlc_open_istream(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
         super::mlc_open_istream(schema, path, errmsg)
+    }
+
+    #[no_mangle]
+    pub unsafe extern "C" fn mlc_open_finished_istream(schema: *const CSchema, path: *const c_char, errmsg: *mut *mut c_char) -> i64 {
+        super::mlc_open_finished_istream(schema, path, errmsg)
     }
 
     #[no_mangle]

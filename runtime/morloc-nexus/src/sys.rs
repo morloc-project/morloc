@@ -157,6 +157,7 @@ extern "C" {
     pub fn morloc_custody_finish_all(status: u8);
     pub fn morloc_custody_finish_stdio(status: u8);
     pub fn morloc_custody_host_start();
+    pub fn morloc_custody_one_stderr_stream(on: bool);
     pub fn morloc_custody_open(
         mode: u8,
         path: *const u8,

@@ -8,7 +8,11 @@ validate failed.pkt fails
 refused loadAll failed.pkt
 refused first failed.pkt
 refused fileLen failed.pkt
-[1,2,3]
+refused loadAll nofooter.pkt
+refused total nofooter.pkt
+refused totalC nofooter.pkt
+refused totalR nofooter.pkt
+refused totalRs nofooter.pkt
 [1,2]
 refused fileLen nofooter.pkt
 validate nofooter.pkt fails
@@ -17,6 +21,10 @@ failed.pkt: repaired: 1 sub-packets, 2 elements
 ok.pkt: nothing to repair: the stream is closed
 [1,2,3]
 [1,2]
+6
+6
+6
+6
 3
 status=repaired
 6

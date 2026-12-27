@@ -1,0 +1,6 @@
+-- Int mapped to a wider C++ type holds what that type holds.
+module main (ok)
+type Cpp => Int = "int64_t"
+source Cpp from "ident.hpp" ("ident")
+ident :: Int -> Int
+ok = ident 3000000000

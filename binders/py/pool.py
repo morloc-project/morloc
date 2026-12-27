@@ -9,6 +9,7 @@ import struct
 import socket as _socket
 import functools
 import importlib
+import importlib.machinery
 import importlib.util
 
 
@@ -88,55 +89,33 @@ def _mlc_import_resolves_under(top, root):
     return bool(spec.origin) and os.path.realpath(spec.origin) == want + ".py"
 
 
-def _mlc_import_source(module_path):
-    # Load a `source`d file by location rather than by module name.
+def _mlc_import_source(name, path):
+    # Load the sourced file at `path` (SRC-12), whose dotted name is `name`,
+    # or "" if it has none.
     #
-    # A user file may be named after a module that is already in sys.modules --
-    # `copy` and `time` are imported above, and they pull in others such as
-    # `heapq` transitively -- and importing by name returns that module instead
-    # of the user's file, so none of their functions are found. The set is not
-    # one a user can be expected to know, so resolve the file under the source
-    # roots (the program's own, the working directory, the morloc module plane)
-    # and load it from there.
-    #
-    # Whenever an ordinary import of the path's top-level name would land on
-    # the same tree, the file is imported under its real dotted name through
-    # the standard machinery: parent packages get their `__init__.py` and
-    # `__path__`, relative imports inside the file work, and user code that
-    # later says `from app.main import x` gets this module rather than a
-    # second copy with its own globals.
+    # Whenever an ordinary import of the top of its name would land on the same
+    # tree, the file is imported under its real name through the standard
+    # machinery: parent packages get their `__init__.py` and `__path__`,
+    # relative imports inside the file work, and user code that later says
+    # `from app.main import x` gets this module rather than a second copy with
+    # its own globals.
     #
     # Otherwise the name belongs to something else -- the standard library, an
     # installed package, the runtime -- and the module is registered under a
     # reserved key, so it neither reads nor replaces that module: a plain
     # `import copy` from inside a user file still reaches the standard library.
-    #
-    # A path that has no dotted name (one reaching outside the program's tree
-    # through `..`, or an absolute one) arrives as the file path itself and is
-    # always loaded by location.
-    if module_path.endswith(".py"):
-        for root in _mlc_source_roots:
-            candidate = os.path.normpath(os.path.join(root, module_path))
-            if os.path.isfile(candidate):
-                return _mlc_load_source_file(module_path, candidate)
-        raise ImportError("sourced file not found: " + module_path)
-    rel = module_path.replace(".", os.sep) + ".py"
-    for root in _mlc_source_roots:
-        candidate = os.path.join(root, rel)
-        if os.path.isfile(candidate):
-            if _mlc_import_resolves_under(module_path.split(".")[0], root):
-                module = importlib.import_module(module_path)
-                found = getattr(module, "__file__", None)
-                if found and os.path.realpath(found) == os.path.realpath(candidate):
-                    return module
-            return _mlc_load_source_file(module_path, candidate)
-    # Nothing on the search path: an installed package, imported by name.
-    return importlib.import_module(module_path)
-
-
-def _mlc_load_source_file(module_path, candidate):
-    key = "_mlc_src_" + "".join(c if c.isascii() and c.isalnum() else "_%x_" % ord(c) for c in module_path)
-    spec = importlib.util.spec_from_file_location(key, candidate)
+    if name and path.endswith(".py"):
+        root = path
+        for _ in name.split("."):
+            root = os.path.dirname(root)
+        if _mlc_import_resolves_under(name.split(".")[0], root):
+            module = importlib.import_module(name)
+            found = getattr(module, "__file__", None)
+            if found and os.path.realpath(found) == os.path.realpath(path):
+                return module
+    key = "_mlc_src_" + "".join(c if c.isascii() and c.isalnum() else "_%x_" % ord(c) for c in path)
+    loader = importlib.machinery.SourceFileLoader(key, path)
+    spec = importlib.util.spec_from_file_location(key, path, loader=loader)
     module = importlib.util.module_from_spec(spec)
     sys.modules[key] = module
     spec.loader.exec_module(module)

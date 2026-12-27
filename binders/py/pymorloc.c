@@ -3835,7 +3835,7 @@ static PyObject* read_packet(PyObject* self, PyObject* args){ MAYFAIL
         if (file_is_stream_packet(path)) {
             char* stream_err = NULL;
             PyObject* result = NULL;
-            int64_t handle = mlc_open_istream(schema, path, &stream_err);
+            int64_t handle = mlc_open_finished_istream(schema, path, &stream_err);
             if (stream_err) goto stream_error;
             result = PyList_New(0);
             if (!result) goto stream_error;

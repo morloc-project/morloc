@@ -160,7 +160,7 @@ the same crossings at every level (COST-1).
 
 ### COST-11 The realizer places what code generation builds
 Intent: proposed
-Tests: spec-cost-11-1, spec-cost-11-2
+Tests: spec-cost-11-1, spec-cost-11-2, spec-cost-11-3
 Code: deviates (../compiler/issues/realization.md)
 
 Choosing and building use one count of crossings (COST-3) and one set of

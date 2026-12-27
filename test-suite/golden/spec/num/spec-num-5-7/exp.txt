@@ -1,0 +1,39 @@
+Cpp I8 -129: Integer literal -129 overflows I8 (range -128 to 127)
+Cpp I8 128: Integer literal 128 overflows I8 (range -128 to 127)
+Cpp U8 -1: Integer literal -1 overflows U8 (range 0 to 255)
+Cpp U64 18446744073709551616: Integer literal 18446744073709551616 overflows U64 (range 0 to 18446744073709551615)
+Cpp F32 1e39: Float literal 1.0e39 overflows F32 (|x| > 3.4e38)
+Rust I8 -129: Integer literal -129 overflows I8 (range -128 to 127)
+Rust I8 128: Integer literal 128 overflows I8 (range -128 to 127)
+Rust U8 -1: Integer literal -1 overflows U8 (range 0 to 255)
+Rust U64 18446744073709551616: Integer literal 18446744073709551616 overflows U64 (range 0 to 18446744073709551615)
+Rust F32 1e39: Float literal 1.0e39 overflows F32 (|x| > 3.4e38)
+Cpp Int 2147483648: Integer literal 2147483648 does not fit Int in cpp, where it is 'int' (the range is -2147483648 to 2147483647). Give it a wider type, or move it to a language whose Int holds it.
+Cpp Int -2147483649: Integer literal -2147483649 does not fit Int in cpp, where it is 'int' (the range is -2147483648 to 2147483647). Give it a wider type, or move it to a language whose Int holds it.
+Rust Int 9223372036854775808: Integer literal 9223372036854775808 does not fit Int in rust, where it is 'i64' (the range is -9223372036854775808 to 9223372036854775807). Give it a wider type, or move it to a language whose Int holds it.
+Py I8 128: Integer literal 128 overflows I8 (range -128 to 127)
+R I8 128: Integer literal 128 overflows I8 (range -128 to 127)
+R Int 9007199254740993: Integer literal 9007199254740993 does not fit Int in r, where it is 'integer' (a double holds no integer of this value). Give it a wider type, or move it to a language whose Int holds it.
+R I64 -9223372036854775808: Integer literal -9223372036854775808 does not fit I64 in r, where it is 'bit64' (the range is -9223372036854775807 to 9223372036854775807). Give it a wider type, or move it to a language whose I64 holds it.
+R U64 9223372036854775808: Integer literal 9223372036854775808 does not fit U64 in r, where it is 'numeric' (the range is 0 to 9223372036854775807). Give it a wider type, or move it to a language whose U64 holds it.
+Cpp [I8] [1, 300]: Integer literal 300 overflows I8 (range -128 to 127)
+Cpp Age 300: Integer literal 300 overflows U8 (range 0 to 255)
+Got: 1.0e100
+cppI8: 127
+cppI8min: -128
+cppU64: 18446744073709551615
+cppF32: 1e+38
+cppInt: 2147483647
+cppIntMin: -2147483648
+cppAge: 200
+rsI8: 127
+rsI8min: -128
+rsU64: 18446744073709551615
+rsI64min: -9223372036854775808
+rsF32: 1e+38
+rsInt: 9223372036854775807
+pyInt: 9223372036854775808
+rInt: 3000000000
+rI64: 9223372036854775807
+rU64: 9007199254740993
+3000000000

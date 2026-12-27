@@ -2867,7 +2867,7 @@ mod call_packet_bounds_tests {
             bytes[arg_length_at..arg_length_at + 8].copy_from_slice(&(1u64 << 20).to_le_bytes());
             let mut err: *mut c_char = ptr::null_mut();
             let mut h = 0u64;
-            let ok = crate::cache::hash_morloc_packet(bytes.as_ptr(), ptr::null(), 0, &mut h, &mut err);
+            let ok = crate::cache::hash_morloc_packet(bytes.as_ptr(), ptr::null(), 0, &mut Vec::new(), &mut h, &mut err);
             assert!(!ok);
             let msg = CStr::from_ptr(err).to_string_lossy().into_owned();
             libc::free(err as *mut c_void);

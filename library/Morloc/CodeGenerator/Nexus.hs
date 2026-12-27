@@ -62,10 +62,11 @@ import qualified Morloc.CodeGenerator.EnvSpec as ES
 import qualified Morloc.CodeGenerator.IFile as IFile
 import qualified Morloc.CodeGenerator.NumericLiteral as NL
 import qualified Morloc.CodeGenerator.Serial as Serial
+import qualified Morloc.CodeGenerator.SourcePath as SP
 import Morloc.CodeGenerator.SchemaText (WireFault (..), maxSchemaDepth)
 import Morloc.CodeGenerator.Serial (WireScalar (..), WireShape (..), wireShape, generalTypeToSerialAST, generalWireOf)
 import qualified Morloc.Config as MC
-import Morloc.Data.Doc (concatWith, hardline, indent, line, pretty, render, squotes, vcat, (<+>))
+import Morloc.Data.Doc (concatWith, hardline, indent, line, pretty, render, squotes, vcat, (<+>), parens)
 import Morloc.Data.Json
 import qualified Morloc.LangRegistry as LR
 import qualified Morloc.Data.GMap as GMap
@@ -2204,7 +2205,15 @@ expectedRange loc ast = MM.throwCompilerBug $
 -- morloc uses on the wire for non-finite IEEE-754 values
 -- (`"inf"` / `"-inf"` / `"nan"`).
 checkRealLike :: MDoc -> JsonPath -> SerialAST -> Aeson.Value -> MorlocMonad ()
-checkRealLike _   _    _   (Aeson.Number _) = return ()
+checkRealLike loc path ast (Aeson.Number n)
+  | SerialPrim _ p <- ast
+  , Just (name, bound) <- NL.realTooLarge p n =
+      MM.throwRejected $ formatBlock
+        [ loc <> ": default" <> pathAt path <> " is out of range."
+        , "Expected: " <> name <+> "in range" <+> parens (bound <+> "overflows")
+        , "Got: " <> pretty (show n)
+        ]
+  | otherwise = return ()
 checkRealLike _   _    _   (Aeson.String s)
   | s `elem` ["inf", "-inf", "nan"]         = return ()
 checkRealLike loc path ast v                = typeMismatch loc path ast v
@@ -3801,15 +3810,7 @@ generate cs rASTs helperRASTs = do
   tmpdir <- MM.gets stateTmpdir
   buildParams <- MM.gets (BP.renderSalt . stateLangParams)
   allSources <- MM.gets (concat . GMap.elems . stateSources)
-  -- An installed program runs the copies of its project's files mirrored into
-  -- its install root, so those are the files it records.
-  isInstall <- MM.gets stateInstall
-  projectRoot <- MM.gets stateProjectRoot >>= liftIO . SD.makeAbsolute . fromMaybe "."
-  let installedCopy path
-        | isInstall
-        , Just rel <- stripPrefix (addTrailingPathSeparator projectRoot) path =
-            buildRoot </> rel
-        | otherwise = path
+  sp <- SP.sourcePaths
   sourceHashes <- fmap Map.fromList . CM.forM daemonSets $ \(lang, _) ->
     MM.registeredLang LR.registryIsCompiled lang >>= \compiled -> if compiled
       then return (lang, [])
@@ -3820,7 +3821,7 @@ generate cs rASTs helperRASTs = do
         hs <- liftIO (PoolHash.computeSourceHashes (filter ((`Set.notMember` missing) . FP.normalise) paths))
         case hs of
           Left e -> MM.throwRejected ("Cannot record the" <+> pretty (ML.langName lang) <+> "sources:" <+> pretty e)
-          Right hs' -> return (lang, map (first installedCopy) hs')
+          Right hs' -> return (lang, map (first (SP.spFinal sp)) hs')
   rebuild <- MM.gets stateRebuild
   runLog <- renderRunLogTemplate
   debugTrace <- MM.gets stateDebugTrace

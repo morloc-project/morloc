@@ -1,0 +1,30 @@
+-- COST-11: a let binding a function built in one language, inside a chain of
+-- functions run in another, is placed with the lambda it yields.
+module main (test)
+
+import root-py
+import root-cpp
+
+source Py from "m.py" ("check", "header", "total")
+source Cpp from "m.hpp" ("narrow", "less")
+
+check :: Str -> Str -> Str -> (Int, Int) -> (Int, Int)
+header :: Str -> (Int, Int) -> (Int, Int)
+total :: (Int, Int) -> (Int, Int)
+narrow :: Int -> U8
+less :: Int -> Int -> Int
+
+section :: Str -> ((Int, Int) -> (Int, Int)) -> (Int, Int) -> (Int, Int)
+section name tests r = tests (header name r)
+
+shows :: (Int, Int) -> (Int, Int)
+shows = check "zero" (show 0) "0" . check "negative" (show (less 0 5)) "-5"
+
+narrows :: (Int, Int) -> (Int, Int)
+narrows = check "narrow" (show (match (@try (narrow (-1))) | (Ok x) = x | (Err _) = (99 :: U8))) "99"
+
+run :: ((Int, Int) -> (Int, Int)) -> (Int, Int)
+run tests = total (tests (0, 0))
+
+test :: (Int, Int)
+test = run (section "A" shows . section "B" narrows)

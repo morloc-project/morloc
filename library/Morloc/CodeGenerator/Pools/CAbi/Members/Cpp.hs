@@ -2781,8 +2781,13 @@ cppSourcedCall sc f ts as
     forwarded (t, x) = "static_cast<" <> t <> "&&>" <> parens x
     passed :: Int -> Bool -> (MDoc, MDoc) -> MDoc
     passed i isNumber (t, x)
-      | isNumber = "mlc::number_arg<(requires { " <> asked i "{mlc::checked_num{" "}}" <> "; requires requires { " <> asked i "mlc::checked_num{" "}" <> "; }; })>" <> parens x
+      | isNumber = "mlc::number_arg<(requires { " <> asked i "{mlc::checked_num{" "}}" <> "; requires requires { " <> asked i "mlc::checked_num{" "}" <> "; }; }), " <> probe i <> ">" <> parens x
       | otherwise = forwarded (t, x)
+    -- Whether the call takes a value of a given type, in braces, as argument i.
+    probe :: Int -> MDoc
+    probe i = "decltype([]<class MlcU>(std::type_identity<MlcU>) { return requires { "
+      <> plainSourcedCall f [if i == j then "{std::declval<const MlcU&>()}" else "std::declval<" <> t <> ">()" | (j, (t, _)) <- zipPrefix [0 ..] names]
+      <> "; }; })"
     -- The call with argument i as a converting value. In braces it converts
     -- only to a type the call names, and bare it is refused where a template
     -- takes the parameter's type from another argument.

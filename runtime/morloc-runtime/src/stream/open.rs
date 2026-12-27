@@ -159,7 +159,34 @@ pub fn open_ifile(path: &str) -> Result<i64, MorlocError> {
 /// IFile, IStream walks forward by byte cursor and works on
 /// temp-footer files (writer in progress).
 pub fn open_istream(path: &str) -> Result<i64, MorlocError> {
+    open_istream_if(path, |_| Ok(()))
+}
+
+// SLOT-29
+pub(super) fn open_finished_istream(path: &str) -> Result<i64, MorlocError> {
+    open_istream_if(path, |parsed| {
+        if parsed.is_data_packet || parsed.final_footer {
+            return Ok(());
+        }
+        let why = if parsed.footer_damaged {
+            "its footer is damaged"
+        } else {
+            "it has no final footer, so it is still being written, was never closed, or was cut short"
+        };
+        Err(MorlocError::Other(format!(
+            "stream file '{path}' is not read whole: {why}. Close it before loading it, open it as an \
+             IStream to read it while it is written, or keep its complete batches with \
+             `morloc-nexus file --repair {path}`"
+        )))
+    })
+}
+
+fn open_istream_if(
+    path: &str,
+    accept: impl FnOnce(&crate::stream_format::ParsedStreamFile) -> Result<(), MorlocError>,
+) -> Result<i64, MorlocError> {
     open_read_file(path, MLC_KIND_ISTREAM, |parsed, mmap_ptr, mmap_size| {
+        accept(parsed)?;
         reject_non_list_stream_schema(parsed.root.tree(), "IStream open", path)?;
         unsafe {
             libc::madvise(mmap_ptr as *mut libc::c_void, mmap_size as usize, libc::MADV_SEQUENTIAL);
@@ -403,6 +430,9 @@ pub(crate) fn host_adopt(handle: i64) -> Result<(), MorlocError> {
         }
         if q.hosted() {
             return Err(MorlocError::Other(format!("stream handle {:#x} already has a writer", handle)));
+        }
+        if slot.stdio_kind.get() == STDIO_KIND_STDERR {
+            crate::custody::admit_stderr_stream()?;
         }
         crate::custody::take_custody(q);
         q
@@ -682,6 +712,15 @@ pub fn open_dispatch_istream(path: &str, root: &Arc<SchemaRoot>) -> Result<i64, 
     }
     let handle = open_istream(path)?;
     check_stored_schema(handle, "IStream", path, root)
+}
+
+// FMT-9, SLOT-29
+pub(crate) fn open_dispatch_finished_istream(path: &str, root: &Arc<SchemaRoot>) -> Result<i64, MorlocError> {
+    if served_stdio_path(path) || is_stdin_device(path) {
+        return open_dispatch_istream(path, root);
+    }
+    let handle = open_finished_istream(path)?;
+    check_stored_schema(handle, "stream argument", path, root)
 }
 
 // FMT-9

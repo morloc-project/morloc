@@ -1,0 +1,12 @@
+-- CLI-24: `@form list` refuses a first row that names the record's fields.
+module main (genes)
+
+import root-py
+
+record Gene = Gene { name :: Str, chrom :: Str }
+
+--' Return the genes as read
+genes ::
+  --' @form list
+  [Gene] -> [Gene]
+genes xs = xs

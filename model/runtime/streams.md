@@ -537,7 +537,7 @@ read uncompressed sub-packet are dropped from the process's mapping.
 
 ### SLOT-26 A reader decodes ahead of its claim without claiming
 Status: implemented
-Checked by: compressed_sub_packets_decoded_ahead_are_read_in_order, readers_sharing_a_cursor_read_each_sub_packet_once, an_arena_ending_leaves_the_sub_packets_decoded_ahead, a_disabled_cache_decodes_nothing_ahead, a_reset_cursor_reads_the_stream_again, two_streams_read_at_different_speeds_each_read_in_order, requests_in_turn_read_two_compressed_streams_in_order
+Checked by: compressed_sub_packets_decoded_ahead_are_read_in_order, readers_sharing_a_cursor_read_each_sub_packet_once, an_arena_ending_leaves_the_sub_packets_decoded_ahead, a_disabled_cache_decodes_nothing_ahead, two_streams_read_at_different_speeds_each_read_in_order, requests_in_turn_read_two_compressed_streams_in_order
 
 A reader whose previous claim ended where its new one starts (no other
 reader claimed in between, so the sub-packets after are likely its own)
@@ -559,7 +559,7 @@ is simply not kept.
 
 ### SLOT-27 Decoding ahead runs beside the reader and is joined before use
 Status: implemented
-Checked by: compressed_sub_packets_decoded_ahead_are_read_in_order, batches_read_in_place_beside_other_allocations_read_back_as_written, a_reset_cursor_reads_the_stream_again, a_cursor_reset_mid_stream_reads_the_stream_again, a_pass_holds_twice_the_frame_workers_in_frames_and_decodes_on_two, a_refused_frame_worker_narrows_a_pass_decoded_ahead, tla:AheadJob, tla:AheadJob_drop_without_join.bug, tla:AheadJob_serve_before_join.bug
+Checked by: compressed_sub_packets_decoded_ahead_are_read_in_order, batches_read_in_place_beside_other_allocations_read_back_as_written, a_pass_holds_twice_the_frame_workers_in_frames_and_decodes_on_two, a_refused_frame_worker_narrows_a_pass_decoded_ahead, tla:AheadJob, tla:AheadJob_drop_without_join.bug, tla:AheadJob_serve_before_join.bug
 
 After a claim, a slot that holds less than a pass of sub-packets decoded
 ahead starts one job on a thread of its own for the next pass. A pass
@@ -650,15 +650,21 @@ complete sub-packet is indistinguishable from the last state.
 
 ### SLOT-29 A reader opens a stream file by its end state
 Status: implemented
-Checked by: a_failed_file_is_refused_at_every_open, a_file_with_no_footer_reads_its_complete_batches_as_an_istream_only, closed_paused_and_repaired_files_open, a_piped_stream_holding_another_packet_is_refused, golden:stream-end-states
+Checked by: a_failed_file_is_refused_at_every_open, a_file_with_no_footer_reads_its_complete_batches_as_an_istream_only, closed_paused_and_repaired_files_open, a_piped_stream_holding_another_packet_is_refused, a_load_refuses_a_file_cut_at_any_byte, golden:stream-end-states
 
-| End state | IStream open, `@load` | IFile open | `file --validate` |
-|---|---|---|---|
-| final CLOSED or PAUSED | opens | opens | passes |
-| final REPAIRED | opens | opens | passes, and says repaired |
-| final FAILED | refused | refused | fails |
-| temporary footer | opens (SLOT-31) | refused (SLOT-30) | fails |
-| no footer | opens (SLOT-31) | refused (SLOT-30) | fails |
+| End state | IStream open | `@load`, list argument | IFile open | `file --validate` |
+|---|---|---|---|---|
+| final CLOSED or PAUSED | opens | reads | opens | passes |
+| final REPAIRED | opens | reads | opens | passes, and says repaired |
+| final FAILED | refused | refused | refused | fails |
+| temporary footer | opens (SLOT-31) | refused | refused (SLOT-30) | fails |
+| no footer | opens (SLOT-31) | refused | refused (SLOT-30) | fails |
+
+A reader of the whole list needs the finished stream (ruled 2026-12-26):
+a file cut short, or still being written, would read as a shorter list. This
+holds whether the runtime gathers the list or a pool decodes it batch by
+batch. A final footer whose index does not describe the sub-packets fails
+the read.
 
 `@next` on an IStream walks the sub-packets in order and, past the last
 one, returns an empty batch; with a temporary footer the walk stops at the
@@ -732,3 +738,12 @@ array left unfinished.
 the run succeeds; a failed run leaves FILE as it was. A device or a pipe
 named by `-o` is written in place. A text form (json, jsonl, csv) has no
 footer, and its completeness is the run's exit status.
+
+### SLOT-41 A run writes one stream to stderr
+Status: implemented
+Checked by: golden:stderr-one-stream
+
+A command-line run opens `@stderr` as a stream once. A second open is
+refused, from any pool and after the first is closed: two streams on one
+descriptor would read back as one of them. In a daemon, a call may open it
+again, and each stream is complete, with its own header and footer.

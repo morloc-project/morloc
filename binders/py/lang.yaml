@@ -32,10 +32,9 @@ build:
 preamble:
   # The morloc-owned directories go on the front of sys.path before the runtime
   # is imported, so `import pymorloc` cannot be answered by a user source file
-  # of that name. The program's own source root and the working directory are
-  # searched for sourced files through _mlc_source_roots, never through
-  # sys.path, and go on the END of sys.path only so that a sourced file can
-  # import a plain sibling by bare name. Ahead of the standard library they
+  # of that name. Each sourced file is loaded from the path the build recorded
+  # (SRC-12). The program's own roots go on the END of sys.path so that a
+  # sourced file can import a sibling by name. Ahead of the standard library they
   # would answer any lazy `import ast` or `import json` made later in the
   # process with a user file that happens to share the name.
   # The exposed Python modules of the program's packages are staged in the
@@ -49,8 +48,7 @@ preamble:
   - "    import pymorloc as morloc"
   - "except ImportError as _mlc_e:"
   - '    raise ImportError("the morloc python binding (pymorloc) does not load in this python (" + sys.version.split()[0] + ", " + sys.executable + "): " + str(_mlc_e) + "; run `morloc init -f` (in a managed environment, `mim update --reinit`)") from _mlc_e'
-  - '_mlc_source_roots = [os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")), os.path.expanduser("."), os.path.expanduser("{{lib}}")]'
-  - 'sys.path = sys.path + _mlc_source_roots[:2]'
+  - 'sys.path = sys.path + {{program_roots}}'
 
 # Literals
 ldBoolTrue: "True"
@@ -107,7 +105,7 @@ ldLambdaTemplate: "lambda {{args}}: {{body}}"
 ldDoBlockExpr: "(lambda: {{expr}})"
 ldDoBlockBlock: ""
 ldPartialTemplate: "functools.partial({{fn_with_context}})"
-ldImportTemplate: "{{namespace}} = _mlc_import_source(\"{{module_path}}\")"
+ldImportTemplate: "{{namespace}} = _mlc_import_source(\"{{module_path}}\", \"{{path}}\")"
 ldSocketPathTemplate: "_mlc_socket_paths[{{socket}}]"
 ldResourcePackTemplate: "struct.pack('iiii', {{mem}}, {{time}}, {{cpus}}, {{gpus}})"
 ldReturnTemplate: "return({{expr}})"

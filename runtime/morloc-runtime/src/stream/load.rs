@@ -49,7 +49,7 @@ pub fn shared_load_stream_file_as_array(path: &str, requested: Option<&Arc<Schem
 /// As `shared_load_stream_file_as_array`, for a requested type given as a
 /// tree and a function naming it, called only to report a mismatch.
 pub fn shared_load_stream_file_as(path: &str, requested: Option<Requested<'_>>) -> Result<AbsPtr, MorlocError> {
-    let handle = open_istream(path)?;
+    let handle = open_finished_istream(path)?;
     let result = check_stream_schema(handle, path, requested).and_then(|()| collect_istream_into_array(handle));
     // The stream is fully consumed here; release the slot and munmap the
     // backing file regardless of success so the handle never leaks.
@@ -104,24 +104,6 @@ impl From<MorlocError> for CollectSized {
     fn from(e: MorlocError) -> Self {
         CollectSized::Failed(e)
     }
-}
-
-/// Put an IStream back at its first sub-packet.
-pub(super) fn reset_istream_cursor(handle: i64) -> Result<(), MorlocError> {
-    with_process_local_slot(handle, |local, slot| {
-        ahead_join(&mut local.cache);
-        let _guard = SlotGuard::lock(slot)?;
-        if !slot_generation_is(slot, local.cached_generation) {
-            return Err(MorlocError::Other(format!(
-                "stream handle {:#x}: the stream was closed", handle,
-            )));
-        }
-        slot.cursor.set(slot.body_start.get());
-        ahead_release(&mut local.cache, |_| true);
-        spare_release(&mut local.cache);
-        local.cache.last_claim_end = 0;
-        Ok(())
-    })
 }
 
 pub(super) struct ReadSubpacket {
@@ -323,11 +305,10 @@ pub(super) fn collect_istream_into_array(handle: i64) -> Result<AbsPtr, MorlocEr
     if let Some((elems, payload)) = stream_payload_hint(handle) {
         match collect_sized(handle, &elem_schema, elems as usize, payload as usize) {
             Ok(p) => return Ok(p),
-            // The index described a stream this file does not contain --
-            // it was written by a process that did not finish, or the file
-            // grew after it was read. Fall through and measure by reading.
             Err(CollectSized::Mismatch) => {
-                reset_istream_cursor(handle)?;
+                return Err(MorlocError::Other(
+                    "the stream's index does not describe its batches: the file is damaged or was rewritten while it was read".into(),
+                ));
             }
             Err(CollectSized::Failed(e)) => return Err(e),
         }

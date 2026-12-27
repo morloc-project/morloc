@@ -23,6 +23,8 @@ struct ArenaState {
     dropped: usize,
     files: Vec<PathBuf>,
     slots: Vec<i64>,
+    // ANN-13
+    watched: usize,
 }
 
 const COMPACT_MIN: usize = if cfg!(test) { 4 } else { 64 };
@@ -144,6 +146,7 @@ pub struct ArenaGuard {
 impl Drop for ArenaGuard {
     fn drop(&mut self) {
         if let Some(s) = with_arena(|slot| slot.take()).flatten() {
+            crate::key_files::forget_from(s.watched);
             let blocks = s.entries.into_iter().filter(|e| !e.ptr.is_null()).collect();
             release_all(blocks, s.files, s.slots);
         }
@@ -164,6 +167,7 @@ pub fn enter() -> Result<ArenaGuard, MorlocError> {
             dropped: 0,
             files: Vec::new(),
             slots: Vec::new(),
+            watched: crate::key_files::watched(),
         });
         Ok(())
     });

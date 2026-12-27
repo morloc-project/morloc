@@ -198,11 +198,35 @@ fn a_file_with_no_footer_reads_its_complete_batches_as_an_istream_only() {
     let p = a.to_str().unwrap();
     let h = open_istream(p).expect("an IStream reads a file still being written");
     close_handle(h).unwrap();
-    let arr = shared_load_stream_file_as_array(p, None).unwrap();
-    assert_eq!(unsafe { (*(arr as *const shm_types_crate::Array)).size }, 3, "@load dropped batches");
-    shm::shfree(arr).unwrap();
+    let e = shared_load_stream_file_as_array(p, None).expect_err("@load read a file with no footer");
+    assert!(format!("{e:?}").contains("no final footer"), "{e:?}");
     let e = open_ifile(p).expect_err("an IFile opened a file with no footer");
     assert!(format!("{e:?}").contains("no final footer"), "{e:?}");
+}
+
+// SLOT-29
+#[test]
+fn a_load_refuses_a_file_cut_at_any_byte() {
+    let _shm = crate::own_test_registry();
+    let dir = TempDir::new("cut_load");
+    let a = dir.join("a.idx");
+    write_int_stream_ending(&a, &[&[1, 2], &[3]], Some(morloc_runtime_types::packet::FOOTER_STATUS_CLOSED));
+    let whole = std::fs::read(&a).unwrap();
+    let cut = dir.join("cut.idx");
+    let p = cut.to_str().unwrap();
+    for n in 0..whole.len() {
+        std::fs::write(&cut, &whole[..n]).unwrap();
+        assert!(shared_load_stream_file_as_array(p, None).is_err(), "@load read the first {n} of {} bytes", whole.len());
+    }
+    let mut damaged = whole.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 0xff;
+    std::fs::write(&cut, &damaged).unwrap();
+    assert!(shared_load_stream_file_as_array(p, None).is_err(), "@load read a damaged footer");
+    write_int_stream_ending(&a, &[], Some(morloc_runtime_types::packet::FOOTER_STATUS_CLOSED));
+    let arr = shared_load_stream_file_as_array(a.to_str().unwrap(), None).unwrap();
+    assert_eq!(unsafe { (*(arr as *const shm_types_crate::Array)).size }, 0);
+    shm::shfree(arr).unwrap();
 }
 
 // FMT-10
@@ -3692,32 +3716,6 @@ fn a_disabled_cache_decodes_nothing_ahead() {
     assert_eq!(held, 0, "a disabled cache decoded {held} sub-packets ahead");
 }
 
-/// ZIP-10: putting the cursor back drops what was decoded ahead, and the
-/// stream reads the same again.
-#[test]
-fn a_reset_cursor_reads_the_stream_again() {
-    let _shm = crate::own_test_registry();
-    let dir = TempDir::new("ahead_reset");
-    let path = dir.join("t.idx");
-    write_compressed_runs(&path, 10, 10);
-    let h = open_istream(path.to_str().unwrap()).unwrap();
-    let first = next_ints(h);
-    reset_istream_cursor(h).unwrap();
-    let held = with_process_local_slot(h, |local, _| Ok(local.cache.ahead.len() + local.cache.job.as_ref().map_or(0, |j| j.picks.len()))).unwrap();
-    let mut got = Vec::new();
-    loop {
-        let b = next_ints(h);
-        if b.is_empty() {
-            break;
-        }
-        got.extend(b);
-    }
-    close_handle(h).unwrap();
-    assert_eq!(first, (0..10).collect::<Vec<i64>>());
-    assert_eq!(held, 0, "a reset kept what was decoded ahead");
-    assert_eq!(got, (0..100).collect::<Vec<i64>>());
-}
-
 /// Read `h` to its end with `@next`, under the frame-decoding test hook.
 fn read_all_hooked(h: i64, hook: &crate::compression::FrameSpawnHook) -> Vec<i64> {
     crate::compression::set_frame_spawn_hook(Some(hook.clone()));
@@ -3883,35 +3881,6 @@ fn two_streams_read_at_different_speeds_each_read_in_order() {
     close_handle(hb).unwrap();
     assert_eq!(a, (0..2000).collect::<Vec<i64>>());
     assert_eq!(b, (0..2100).collect::<Vec<i64>>());
-}
-
-/// ZIP-10, SLOT-27: resetting the cursor partway through a stream, while
-/// a pass may run, drops what was decoded ahead and reads it all again.
-#[test]
-fn a_cursor_reset_mid_stream_reads_the_stream_again() {
-    let _shm = crate::own_test_registry();
-    let dir = TempDir::new("ahead_reset_mid");
-    let path = dir.join("m.idx");
-    write_compressed_runs(&path, 40, 50);
-    let h = open_istream(path.to_str().unwrap()).unwrap();
-    let mut first = Vec::new();
-    for _ in 0..17 {
-        first.extend(next_ints(h));
-    }
-    reset_istream_cursor(h).unwrap();
-    let held = with_process_local_slot(h, |local, _| Ok(local.cache.ahead.len() + local.cache.job.as_ref().map_or(0, |j| j.picks.len()))).unwrap();
-    let mut got = Vec::new();
-    loop {
-        let b = next_ints(h);
-        if b.is_empty() {
-            break;
-        }
-        got.extend(b);
-    }
-    close_handle(h).unwrap();
-    assert_eq!(first, (0..850).collect::<Vec<i64>>());
-    assert_eq!(held, 0, "a reset kept what was decoded ahead");
-    assert_eq!(got, (0..2000).collect::<Vec<i64>>());
 }
 
 /// ZIP-10: a batch of 8 MiB or more whose walk reads little of it (short

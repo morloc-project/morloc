@@ -17,8 +17,8 @@ real slots -- Scientific-to-integer is lossy and rejected at
 typecheck.
 
 Bounds checking (integer overflow against target width, real overflow
-against IEEE-754 max) lives here so the two callers (nexus wire codegen
-and any future pool-side check) share the same table.
+against IEEE-754 max) lives here so the nexus, the pools and the
+validation of @default values share the same table.
 -}
 module Morloc.CodeGenerator.NumericLiteral
   ( NumLitSrc (..)
@@ -26,12 +26,16 @@ module Morloc.CodeGenerator.NumericLiteral
   , RealKind (..)
   , ResolvedNumLit (..)
   , resolveNumericLiteral
+  , checkPoolLiteral
+  , realTooLarge
   ) where
 
 import qualified Data.Scientific as DS
 import qualified Morloc.BaseTypes as BT
 import Morloc.CodeGenerator.Namespace
 import Morloc.Data.Doc
+import qualified Morloc.LangRegistry as LR
+import qualified Morloc.Language as ML
 import qualified Morloc.Monad as MM
 
 -- | Source-level numeric literal: what the user wrote at the syntax
@@ -94,6 +98,41 @@ resolveNumericLiteral i src s = case (src, s) of
         "RealS reached codegen against" <+> primName p <+> "target; typecheck should have rejected"
   _ -> MM.throwCompilerBugAt i
          "numeric literal reached codegen at a non-numeric wire slot"
+
+-- | Refuse a literal bound for a pool that changes there (NUM-5): one its
+-- morloc type @wire@ does not hold, or one the native form does not.
+checkPoolLiteral :: Int -> Lang -> NumLitSrc -> TVar -> CVar -> MorlocMonad ()
+checkPoolLiteral i lang src wire (CV form) = case BT.primOfTVar wire of
+  Nothing -> return ()
+  Just p -> do
+    _ <- resolveNumericLiteral i src (SerialPrim (FV wire (CV form)) p)
+    case src of
+      IntSrc n | primIsInteger p -> do
+        reg <- MM.gets stateLangRegistry
+        case LR.registryIntegerHolds reg (ML.langName lang) [unTVar wire, form] of
+          Nothing -> MM.throwCompilerBugAt i $ "language" <+> squotes (pretty (ML.langName lang)) <+> "is not registered"
+          Just holds -> mapM_ (nativeHolds n) holds
+      _ -> return ()
+  where
+    nativeHolds :: Integer -> LR.IntegerHold -> MorlocMonad ()
+    nativeHolds n (LR.HoldsRange lo hi)
+      | n < lo || n > hi = refuse n ("the range is" <+> pretty lo <+> "to" <+> pretty hi)
+    nativeHolds n LR.HoldsDouble
+      | isInfinite d || truncate d /= n = refuse n "a double holds no integer of this value"
+      where d = fromInteger n :: Double
+    nativeHolds _ _ = return ()
+
+    refuse :: Integer -> MDoc -> MorlocMonad ()
+    refuse n why = MM.throwSourcedError i $
+      "Integer literal" <+> pretty n <+> "does not fit" <+> pretty (unTVar wire) <+> "in" <+> pretty (ML.showLangName lang)
+        <> ", where it is" <+> squotes (pretty form) <+> parens why
+        <> ". Give it a wider type, or move it to a language whose" <+> pretty (unTVar wire) <+> "holds it."
+
+-- | The type and bound a real literal exceeds, if it does.
+realTooLarge :: Prim -> DS.Scientific -> Maybe (MDoc, MDoc)
+realTooLarge PF32 v | checkF32Overflow v = Just ("F32", f32Bound)
+realTooLarge p v | primIsReal p, checkF64Overflow v = Just (primName p, f64Bound)
+realTooLarge _ _ = Nothing
 
 primName :: Prim -> MDoc
 primName = pretty . unTVar . BT.primTVar

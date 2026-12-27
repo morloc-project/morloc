@@ -523,7 +523,7 @@ T _read_packet(const uint8_t* packet, Schema* schema){
             if (file_is_stream_packet(path)) {
                 if constexpr (is_std_vector<T>::value) {
                     char* open_err = nullptr;
-                    int64_t handle = mlc_open_istream(schema, path, &open_err);
+                    int64_t handle = mlc_open_finished_istream(schema, path, &open_err);
                     if (open_err) { PROPAGATE_ERROR(open_err); }
                     // Preallocate via the stream's element_count (from
                     // StreamDiag) so vector::insert never reallocates.

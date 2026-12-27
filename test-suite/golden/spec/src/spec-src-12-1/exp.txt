@@ -1,0 +1,20 @@
+--- work/prog/here
+"built built built"
+"built built built"
+--- work/parent
+"built built built"
+"built built built"
+--- work/a dir/spaced
+"built built built"
+"built built built"
+--- work/out/away
+"built built built"
+"built built built"
+--- a copy runs the original's files
+"built built built"
+"built built built"
+--- installed from its parent
+"built built built"
+"built built built"
+"built built built"
+"built built built"

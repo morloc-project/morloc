@@ -8,16 +8,6 @@
   `.(.0;(.1;.0))` does not parse; no item says whether a group may hold a
   group.
 
-- **UNSOUND: `@form list` loads a header row as data.** [reproduced,
-  0.109.0] Spec gap: no rule tells a header from a row. `record Gene =
-  Gene { name :: Str, chrom :: Str }`, `--' @form list [Gene] -> [Gene]`
-  on `name,chrom\ntp53,chr17\n` returns two records, the first
-  `{"name":"name","chrom":"chrom"}`; with the header `chrom,name` the
-  values are bound in declaration order, so names and chromosomes swap
-  with no error. A header is caught only when a name fails its column's
-  type. Headed files now have `@form table` (CLI-13, CLI-14); `@form list`
-  still has no rule that tells a header from a row.
-
 - **Empty cell for an optional field is undefined.** [reproduced, 0.109.0]
   Spec gap: no rule for absent values in `@form list` rows. Record
   `{label :: Str, n :: ?Int}`: row `b,` is rejected, only `b,null` gives

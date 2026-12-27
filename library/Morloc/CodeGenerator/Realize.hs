@@ -1650,10 +1650,16 @@ realizeWithRegistry registry tables pins seedLangs s00 = do
     collapseCarried heads lang x
       | isSourceLeaf x = collapseAnnoS heads lang x
     collapseCarried heads lang x@(AnnoS (Idx _ t) _ e)
-      | isCallableType t, not (isNewtypeCast e) = do
+      | isCallableType t, not (isNewtypeCast e), not (isLet e) = do
           AnnoS g (Idx i _) e' <- collapseAnnoS heads lang x
           return (AnnoS g (Idx i lang) e')
       | otherwise = collapseAnnoS heads lang x
+
+    -- A let that cannot be carried runs where the function it binds lives
+    -- (COST-11), and the lambda it yields was placed there with it.
+    isLet :: ExprS g f c -> Bool
+    isLet (LetS _ _ _) = True
+    isLet _ = False
 
     -- Whether a node of this type and table is built in language @l1@, its
     -- parent's, for the function value it carries.

@@ -1,0 +1,45 @@
+--- sumPy
+6
+compute
+6
+7
+compute
+6
+--- sumCpp
+6
+compute
+6
+7
+compute
+6
+--- sumR
+6
+compute
+6
+7
+compute
+6
+--- sumRust
+6
+compute
+6
+7
+compute
+6
+--- nested
+6
+compute
+6
+7
+compute
+6
+--- another path
+6
+compute
+--- spoiled
+6
+compute
+6
+compute
+--- stream
+refused

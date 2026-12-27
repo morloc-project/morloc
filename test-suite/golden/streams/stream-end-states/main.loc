@@ -3,18 +3,27 @@
 -- throws, so its packet stdout ends with a FAILED footer and `-o` leaves
 -- its file as it was. A FAILED stream is refused by `@load`, an IStream and
 -- an IFile. A file cut so it has no footer may be one still being written,
--- so `@load` and an IStream read its complete batches and an IFile refuses
--- it. A pipe that ends before a final footer, or with a FAILED one, fails
--- its consumer. `morloc-nexus file --repair` closes either file and marks
--- it repaired.
+-- so an IStream reads its complete batches, while `@load`, a list argument
+-- and an IFile, which need the finished stream, refuse it. A pipe that ends
+-- before a final footer, or with a FAILED one, fails its consumer.
+-- `morloc-nexus file --repair` closes either file and marks it repaired.
 
-module main (ok, fails, loadAll, first, fileLen, sumStdin)
+module main (ok, fails, total, totalC, totalR, totalRs, loadAll, first, fileLen, sumStdin)
 
 import root-py
+import root-cpp
+import root-r
+import root-rust
 
 source Py from "impl.py" ("total", "is_empty" as isEmpty)
+source Cpp from "impl.hpp" ("total" as totalC)
+source R from "impl.R" ("total" as totalR)
+source Rust from "impl.rs" ("total" as totalRs)
 
 total :: [Int] -> Int
+totalC :: [Int] -> Int
+totalR :: [Int] -> Int
+totalRs :: [Int] -> Int
 isEmpty :: [Int] -> Bool
 
 --' Write two batches

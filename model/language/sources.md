@@ -86,7 +86,7 @@ the build.
 
 ### SRC-8 A program refuses to run a sourced file that changed after its build
 Intent: ruled 2026-11-01
-Code: deviates (../runtime/issues/build-and-text.md)
+Code: conforms 2026-12-27
 Tests: spec-src-8-1, spec-src-8-2, spec-src-8-3
 
 A pool of a language that loads its sources when it starts (Python, R)
@@ -186,3 +186,20 @@ S3 method a file defines for a generic of R or of an attached package is found
 wherever that generic is called. Two files that define one S4 class name, or an
 S3 method for one class and generic, still clash: R keeps one of them for code
 outside the files.
+
+### SRC-12 A program loads the source files its build recorded
+Intent: ruled 2026-12-26
+Tests: spec-src-12-1
+Code: conforms 2026-12-27
+
+A Python or R pool loads each file it sources from the absolute path its
+manifest records (SRC-8): the file built from, or, for an installed program's
+own files, the copy in its install root. Nothing is searched for, so a file
+of the same name where the program is run is never loaded, and a copied build
+runs the files of the original.
+
+A Python source file imports the program's other files by their names from
+the directory the build ran in or the program file's own directory; for an
+installed program, from its install root. `.morloc.source` in an R file names
+a file from that file's directory, or else from the exposed R files
+(PKG-23), also when it is called after the file was loaded.

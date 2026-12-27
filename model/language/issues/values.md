@@ -164,22 +164,6 @@ on 0.109.0 unless marked.
   semantics, not run: a NULL value deletes its key (`Map Str (?Int)`, OPT-1) and an
   empty-string key is lost in unpack, since `x[[""]]` returns NULL.
 
-- **An integer literal that does not fit its type wraps silently.**
-  [reproduced, 2026-11-08, c3a7b3bb3] Violates NUM-5 (ruled 2026-11-08: "A
-  literal that does not fit the type it gets is a compile error") and
-  NUM-4. `f n = ident [300, 1]` with `ident :: [I8] -> [I8]` from C++ builds
-  and prints `[44,1]`: the C++ printer writes `static_cast<int8_t>(300)`.
-  Repro: `module main (f)`, `import root`, `import root-cpp`,
-  `source Cpp from "h.hpp" ("ident")`, `ident :: [I8] -> [I8]`,
-  `f :: Int -> [I8]`, `f n = ident [300, 1]`, with h.hpp defining
-  `inline std::vector<int8_t> ident(const std::vector<int8_t>& x){ return x; }`;
-  `./nexus f 1` prints `[44,1]`. Likewise `x :: Int; x = 3000000000 + 1`
-  under root-cpp builds and prints -1294967295
-  (/work/plans/model-audit-2026-10-21/repro/C/lit/intc.loc). No literal
-  fit check exists; CppPrinter.hs:73 emits `static_cast<T>(i)`. The same
-  cast prints the elements of a C++ Packable literal (`[300, 1] :: Vector
-  2 U8`), so they are not checked as a sent value is: NATIVE-8 [read
-  2026-11-25, not reproduced].
 - **An element of a Python Vector of an enumeration is a uint8, not a
   member.** [read, 2026-11-18] Open: NATIVE-7 against GEN-12. A `Vector n D`
   of an all-nullary `data` type is a numpy uint8 array (one byte a value),
@@ -208,12 +192,6 @@ on 0.109.0 unless marked.
   run time. Candidate: a `{"k": v}` literal in Python, backticked names in
   R, and a make-time `py_compile` / R `parse()` with a stated policy for a
   missing interpreter.
-- [reproduced, 2026-12-06] Violates NUM-5. An F32 `@default` that
-  overflows F32 builds: `g :: F32 -> F32` with `@arg --n` and `@default
-  1e100` builds, then every call without `--n` fails "value 1e100 out of
-  range for F32". The nexus default validator (Nexus.hs checkRealLike)
-  checks no float width; NumericLiteral's checkF32Overflow is the rule to
-  share.
 - [speculative, 2026-12-06] NATIVE-9. An R literal of a packed 64-bit type
   (`newtype Big = UInt` with an R packer, `9007199254740993`) may arrive
   rounded: Serialize.hs's R literal path reads digits only for a bare

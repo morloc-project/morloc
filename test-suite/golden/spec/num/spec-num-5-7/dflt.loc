@@ -1,0 +1,9 @@
+module main (g)
+import root-cpp
+source Cpp from "ident.hpp" ("ident" as g)
+--' Return a number
+g ::
+  --' A number
+  --' @arg --n
+  --' @default 1e100
+  F32 -> F32

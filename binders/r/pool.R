@@ -91,7 +91,7 @@ mlc_source <- function(index, path) {
   assign(as.character(index), list(env = env, path = path), envir = mlc_files)
   old <- options(topLevelEnvironment = env)
   on.exit(options(old), add = TRUE)
-  source(mlc_source_path(path), local = env, chdir = TRUE)
+  mlc_load_file(path, env)
   mlc_refuse_reserved(mlc_reserved_names(env))
   mlc_register_s3(env)
   mlc_compile_small(env)

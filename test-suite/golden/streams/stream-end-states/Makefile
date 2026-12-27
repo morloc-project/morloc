@@ -28,13 +28,18 @@ all:
 	$(call refused,first failed.pkt)
 	$(call refused,fileLen failed.pkt)
 	python3 cut.py ok.pkt
-	./nexus loadAll nofooter.pkt >> obs.txt 2>> obs.err
+	$(call refused,loadAll nofooter.pkt)
+	$(call refused,total nofooter.pkt)
+	$(call refused,totalC nofooter.pkt)
+	$(call refused,totalR nofooter.pkt)
+	$(call refused,totalRs nofooter.pkt)
 	./nexus first nofooter.pkt >> obs.txt 2>> obs.err
 	$(call refused,fileLen nofooter.pkt)
 	if $(NEXUS) file --validate nofooter.pkt > /dev/null ; then echo UNEXPECTED >> obs.txt ; else echo "validate nofooter.pkt fails" >> obs.txt ; fi
 	$(NEXUS) file --repair nofooter.pkt failed.pkt ok.pkt >> obs.txt
 	./nexus loadAll nofooter.pkt >> obs.txt 2>> obs.err
 	./nexus loadAll failed.pkt >> obs.txt 2>> obs.err
+	for t in total totalC totalR totalRs; do ./nexus $$t nofooter.pkt >> obs.txt 2>> obs.err; done
 	./nexus fileLen nofooter.pkt >> obs.txt 2>> obs.err
 	$(NEXUS) file --validate nofooter.pkt | grep -o "status=[a-z]*" >> obs.txt
 	./nexus -f packet ok 2>> obs.err | ./nexus sumStdin >> obs.txt 2>> obs.err

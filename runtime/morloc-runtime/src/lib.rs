@@ -47,6 +47,7 @@ pub(crate) mod json_locate;
 pub mod ffi;
 pub mod utility;
 pub mod cache;
+mod key_files;
 pub mod fork_side;
 pub mod fold;
 pub mod intrinsics;

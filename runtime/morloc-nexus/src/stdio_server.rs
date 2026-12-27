@@ -314,6 +314,7 @@ fn handle_connection(mut stream: UnixStream) -> std::io::Result<()> {
 
 pub(crate) fn set_daemon_mode(daemon: bool) {
     DAEMON_MODE.store(daemon, std::sync::atomic::Ordering::Release);
+    unsafe { crate::sys::morloc_custody_one_stderr_stream(!daemon) };
 }
 
 use crate::sys::{morloc_shm_user_enter, morloc_shm_user_leave};
@@ -700,7 +701,12 @@ fn do_write(slot_id: i64, frame: crate::stdio_bridge::Frame<'_>) -> Reply {
                 Err(br::WriteError::Other(e)) => return Reply::Err(format!("stdio write header: {}", e)),
             }
         }
-        return write_resp(unsafe { br::write_frame_to_fd(slot.fd, frame) });
+        let written = unsafe { br::write_frame_to_fd(slot.fd, frame) };
+        // SLOT-41: after a footer the next stream starts with its own header.
+        if written.is_ok() && frame.header().is_some_and(|h| PacketHeader::from_bytes(&h).is_ok_and(|h| h.is_footer())) {
+            slot.header_done = false;
+        }
+        return write_resp(written);
     }
 
     // SLOT-40: nothing follows the run's final footer.

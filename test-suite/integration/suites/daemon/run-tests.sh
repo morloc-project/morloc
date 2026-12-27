@@ -1924,6 +1924,31 @@ if should_run "worker-crash"; then
     echo ""
 fi
 
+if should_run "stderr-stream"; then
+    echo "${BOLD}[stderr-stream] Each call writes a complete stream to stderr${RESET}"
+
+    STDERR_DIR=$(mktemp -d)
+    WORK_DIRS+=("$STDERR_DIR")
+    compile_program "stdio-wedge.loc" "$STDERR_DIR"
+
+    HTTP_PORT=$(pick_port)
+    start_daemon "$STDERR_DIR" --http-port "$HTTP_PORT"
+    wait_for_http "$HTTP_PORT" 10
+    for f in useStderr useStderr leakStderr useStderr; do
+        curl -s -X POST "http://127.0.0.1:${HTTP_PORT}/call/$f" -d '[]' > /dev/null
+    done
+    stop_daemon "$LAST_DAEMON_PID"
+    # packet types (FMT-2): 3 stream head, 0 data, 4 footer
+    assert_test "four calls write four streams of head, data and footer" "304304304304" \
+        "$(python3 - "$LAST_DAEMON_LOG" <<'PY'
+import re, sys
+log = open(sys.argv[1], "rb").read()
+print("".join(str(log[m.start() + 12]) for m in re.finditer(rb"\x6d\xf8\x07\x07", log)))
+PY
+)"
+    echo ""
+fi
+
 if should_run "shutdown-wedged"; then
     echo "${BOLD}[shutdown-wedged] SIGTERM with calls inside a wedged pool${RESET}"
 

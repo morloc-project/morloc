@@ -41,7 +41,7 @@ fails. It is never truncated or wrapped.
 
 ### NUM-5 A numeric literal has any type of its class
 Intent: ruled 2026-11-08
-Tests: spec-num-5-1, spec-num-5-2, spec-num-5-3, spec-num-5-4, spec-num-5-5, spec-num-5-6
+Tests: spec-num-5-1, spec-num-5-2, spec-num-5-3, spec-num-5-4, spec-num-5-5, spec-num-5-6, spec-num-5-7
 Code: deviates (../compiler/issues/specialization.md)
 
 An integer literal has type `a` with `Integral a`; a real literal has type
@@ -56,7 +56,10 @@ half x = x / 2     -- Numeric a => a -> a
 
 A literal's type variable that nothing determines defaults (NUM-10), so
 `show 5` is `"5"`. A literal that does not fit the type it gets is a
-compile error.
+compile error. So is one that fits its type but not the native form its
+language gives it, which for an `Int` may be narrower (NUM-3): `3000000000`
+is refused where `Int` is C++'s `int`, and accepted where it is Python's
+`int`. The compiler does not move the call to another language for it.
 
 ### NUM-10 An undetermined numeric type variable defaults to `Int` or `Real`
 Intent: ruled 2026-11-08

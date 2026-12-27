@@ -9,6 +9,7 @@ use morloc_runtime_types::publish_once::PublishOnce;
 
 use crate::cschema::CSchema;
 use crate::error::{clear_errmsg, set_errmsg, MorlocError};
+use crate::key_files::{self, Covered, KeyFile};
 use morloc_runtime_types::hash;
 use crate::recur::Resolver;
 use crate::schema::Schema;
@@ -223,6 +224,7 @@ pub(crate) unsafe fn morloc_cache_key_compute(
     clear_errmsg(errmsg);
 
     let mut key = crate::utility::mix(pool_hash(), midx as u64);
+    let mut files = Vec::new();
 
     for i in 0..n_args {
         let packet = *arg_packets.add(i);
@@ -246,6 +248,7 @@ pub(crate) unsafe fn morloc_cache_key_compute(
             packet,
             schema,
             key,
+            &mut files,
             &mut arg_hash,
             &mut perr,
         );
@@ -261,6 +264,8 @@ pub(crate) unsafe fn morloc_cache_key_compute(
         }
         key = crate::utility::mix(key, arg_hash);
     }
+    // ANN-13
+    key_files::watch(key, files);
     key
 }
 
@@ -319,7 +324,11 @@ pub(crate) unsafe fn morloc_cache_lookup(
     if filename.is_null() {
         return ptr::null_mut();
     }
-    read_and_validate_cache_file(filename, size_out, errmsg)
+    let hit = read_and_validate_cache_file(filename, size_out, errmsg);
+    if !hit.is_null() {
+        key_files::forget(key);
+    }
+    hit
 }
 
 fn c_path(path: &CStr) -> &Path {
@@ -480,6 +489,10 @@ pub(crate) unsafe fn morloc_cache_store(
     if crate::ipc_ffi::conversion_may_have_failed() {
         return true;
     }
+    // ANN-13
+    if !key_files::still_current(key) {
+        return true;
+    }
 
     let mut err: *mut c_char = ptr::null_mut();
 
@@ -606,7 +619,16 @@ pub(crate) fn hash_voidstar_value(
     schema: &crate::schema::Schema,
     seed: u64,
 ) -> Result<u64, MorlocError> {
-    let mut w = HashWalk { res: Resolver::new(schema), h: seed };
+    hash_walk(data, schema, seed, None)
+}
+
+fn hash_walk(
+    data: *const u8,
+    schema: &crate::schema::Schema,
+    seed: u64,
+    files: Option<&mut Vec<Covered>>,
+) -> Result<u64, MorlocError> {
+    let mut w = HashWalk { res: Resolver::new(schema), h: seed, files };
     let mut st = Stack::new();
     st.enter(schema, data, ());
     walk::run(&mut w, &mut st)?;
@@ -618,12 +640,14 @@ pub(crate) fn hash_voidstar_value(
 /// The register threads through the children of a container in order, so
 /// a resumed visit continues from the register as the last child left it
 /// and folds nothing of its own.
-struct HashWalk<'r> {
+struct HashWalk<'r, 'f> {
     res: Resolver<'r>,
     h: u64,
+    // ANN-13
+    files: Option<&'f mut Vec<Covered>>,
 }
 
-impl<'r> HashWalk<'r> {
+impl<'r> HashWalk<'r, '_> {
     fn child(
         &mut self,
         st: &mut Stack<()>,
@@ -646,7 +670,7 @@ impl<'r> HashWalk<'r> {
     }
 }
 
-impl<'r> Walker<()> for HashWalk<'r> {
+impl<'r> Walker<()> for HashWalk<'r, '_> {
     fn step(&mut self, st: &mut Stack<()>, f: Frame<()>) -> Result<(), MorlocError> {
         use crate::schema::SerialType;
         use crate::utility::mix;
@@ -678,29 +702,46 @@ impl<'r> Walker<()> for HashWalk<'r> {
                     }
                 }
                 SerialType::IFile | SerialType::OStream | SerialType::IStream => {
-                    // Cache key is content-derived. Resolve TAG_HANDLE to its
-                    // path via the local SHM registry so two handles to the
-                    // same file produce the same hash. TAG_PATH reads the
-                    // path straight out of the suballoc.
                     use morloc_runtime_types::stream_handle as sh;
                     let tag = sh::read_tag(data);
                     let payload = sh::read_payload(data);
-                    let owned: Vec<u8>;
-                    let borrowed: &[u8];
-                    if tag == sh::TAG_PATH {
-                        borrowed = match crate::voidstar::path_suballoc(&crate::voidstar::Arena, payload)? {
-                            Some(block) => &block[8..],
-                            None => &[],
-                        };
-                    } else if tag == sh::TAG_HANDLE {
-                        owned = crate::stream::handle_path(sh::payload_handle(payload))?.into_bytes();
-                        borrowed = &owned;
-                    } else {
+                    let path = |payload| -> Result<Vec<u8>, MorlocError> {
+                        Ok(crate::voidstar::path_suballoc(&crate::voidstar::Arena, payload)?
+                            .map_or_else(Vec::new, |block| block[8..].to_vec()))
+                    };
+                    if tag != sh::TAG_PATH && tag != sh::TAG_HANDLE {
                         return Err(MorlocError::Other(format!(
                             "cache hash: unsupported stream-handle tag {}", tag,
                         )));
                     }
-                    self.fold(borrowed);
+                    if let Some(files) = self.files.as_deref_mut() {
+                        // ANN-13
+                        if s.serial_type != SerialType::IFile {
+                            return Err(MorlocError::Other(
+                                "a cached call cannot take a stream: reading or writing one moves it, which a \
+                                 cached result would skip. Pass an IFile or the values, or remove the cache"
+                                    .into(),
+                            ));
+                        }
+                        let file = if tag == sh::TAG_HANDLE {
+                            KeyFile::Handle(sh::payload_handle(payload))
+                        } else {
+                            KeyFile::Path(String::from_utf8(path(payload)?).map_err(|_| {
+                                MorlocError::Other("cache key: a file handle's path is not text".into())
+                            })?)
+                        };
+                        let (name, covered) = key_files::cover(file)?;
+                        let content = covered.content();
+                        files.push(covered);
+                        self.fold(&name);
+                        self.h = mix(self.h, content);
+                    } else if tag == sh::TAG_HANDLE {
+                        let name = crate::stream::handle_path(sh::payload_handle(payload))?;
+                        self.fold(name.as_bytes());
+                    } else {
+                        let name = path(payload)?;
+                        self.fold(&name);
+                    }
                 }
                 SerialType::String | SerialType::Array => {
                     let arr = &*(data as *const shm::Array);
@@ -833,6 +874,7 @@ pub(crate) unsafe fn hash_morloc_packet(
     packet: *const u8,
     schema: *const CSchema,
     seed: u64,
+    files: &mut Vec<Covered>,
     hash_out: *mut u64,
     errmsg: *mut *mut c_char,
 ) -> bool {
@@ -877,7 +919,7 @@ pub(crate) unsafe fn hash_morloc_packet(
             }
             return false;
         }
-        match hash_voidstar_value(voidstar, CSchema::tree(schema), seed) {
+        match hash_walk(voidstar, CSchema::tree(schema), seed, Some(files)) {
             Ok(h) => *hash_out = h,
             Err(e) => {
                 set_errmsg(errmsg, &e);
@@ -1117,7 +1159,7 @@ mod hash_pointer_tests {
             let packet = crate::cli::argument_packet(v as *mut c_void, schema, &mut err);
             assert!(err.is_null());
             let mut h = 0u64;
-            assert!(!hash_morloc_packet(packet, ptr::null(), 0, &mut h, &mut err));
+            assert!(!hash_morloc_packet(packet, ptr::null(), 0, &mut Vec::new(), &mut h, &mut err));
             refused(err);
             CSchema::free(schema);
         }

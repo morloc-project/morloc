@@ -57,6 +57,7 @@ import Morloc.CodeGenerator.GenDefs (GenDef (..), genDefs)
 import qualified Data.Set as Set
 import Morloc.CodeGenerator.LanguageDescriptor
 import qualified Morloc.CodeGenerator.Serial as Serial
+import qualified Morloc.CodeGenerator.SourcePath as SP
 import Morloc.CodeGenerator.LogTemplate (RenderedTemplate (..), collectRenderedTemplates)
 import Morloc.CodeGenerator.Namespace
 import Morloc.CodeGenerator.LetSyntax
@@ -143,7 +144,8 @@ translate lang srcs es = do
   -- The class modules load ahead of every sourced file, which may import them.
   let sourceFiles = zip [1 ..] (nubOrdOn normalise (mapMaybe srcPath srcs))
       aliases = sourcedAliases desc sourceFiles srcs
-  sourceDocs <- mapM (uncurry (translateSource desc)) sourceFiles
+  sp <- SP.sourcePaths
+  sourceDocs <- mapM (uncurry (translateSource desc sp)) sourceFiles
   let includeDocs = map pretty (pcLoad pyClasses) <> sourceDocs <> map (bindAlias desc) (Map.toList aliases)
       dataOf =
         Map.fromList
@@ -173,7 +175,7 @@ translate lang srcs es = do
         Just entry -> LR.lrePreamble entry
         Nothing -> []
   homeDir <- asks MC.configHome
-  let preambleDocs = map (substitutePreamble home lib state opt homeDir) preambleTemplates
+  let preambleDocs = map (substitutePreamble home lib state opt (SP.spProgramRoots sp)) preambleTemplates
 
   debugInfo <- makeManifoldDebugInfoLookup lang
   traceInfo <- makeTraceLabelLookup lang
@@ -219,13 +221,14 @@ translate lang srcs es = do
     classKindName LR.PydanticKind = "pydantic"
     classKindName LR.DataclassKind = "dataclass"
 
-    substitutePreamble :: MDoc -> Text -> Text -> MDoc -> Path -> Text -> MDoc
-    substitutePreamble homeDoc libText stateText optDoc _homeDir t =
+    substitutePreamble :: MDoc -> Text -> Text -> MDoc -> [Path] -> Text -> MDoc
+    substitutePreamble homeDoc libText stateText optDoc roots t =
       pretty
         . T.replace "{{home}}" (render homeDoc)
         . T.replace "{{lib}}" libText
         . T.replace "{{state}}" stateText
         . T.replace "{{opt}}" (render optDoc)
+        . T.replace "{{program_roots}}" ("[" <> T.intercalate ", " ["\"" <> SP.quotePath r <> "\"" | r <- roots] <> "]")
         $ t
 
 -- | The build commands of the language's per-source hooks (SRC-7), for each
@@ -323,29 +326,19 @@ debugLog d = do
   verbosity <- gets stateVerbosity
   when (verbosity > 0) $ (liftIO . putDoc) d
 
-translateSource :: LangDescriptor -> Int -> Path -> MorlocMonad MDoc
-translateSource desc index p = do
+translateSource :: LangDescriptor -> SP.SourcePaths -> Int -> Path -> MorlocMonad MDoc
+translateSource desc sp index p = do
   MM.requireSourceFile p
-  let p' = MT.stripPrefixIfPresent "./" (MT.pack p)
-  if ldQualifiedImports desc
-    then do
-      lib <- MT.pack <$> asks MC.configLibrary
-      let tmpl = ldImportTemplate desc
-          ns = render (makeNamespace (sourceNamespacePrefix desc) lib p)
-          -- A file outside both the program's tree and the module plane has
-          -- no dotted module name, so the pool is given its path.
-          rel = planeRelative lib p
-          outside = ".." `elem` splitDirectories rel || isAbsolute rel
-          modPath = if outside then p' else render (makeImportPath lib p)
-      return . pretty $
-        substituteT
-          tmpl
-          [ ("namespace", ns)
-          , ("module_path", modPath)
-          ]
-    else do
-      let tmpl = ldImportTemplate desc
-      return . pretty $ substituteT tmpl [("path", p'), ("index", MT.show' index)]
+  lib <- MT.pack <$> asks MC.configLibrary
+  path <- SP.spFinal sp <$> liftIO (Dir.makeAbsolute p)
+  return . pretty $
+    substituteT
+      (ldImportTemplate desc)
+      [ ("namespace", render (makeNamespace (sourceNamespacePrefix desc) lib p))
+      , ("module_path", fromMaybe "" (SP.moduleNameOf sp path))
+      , ("path", SP.quotePath path)
+      , ("index", MT.show' index)
+      ]
 
 -- | The name generated code uses for each name a sourced file gives, by the
 -- file's normalised path and that name, where the language's files keep their
@@ -423,18 +416,6 @@ makeNamespace prefix lib p = pretty prefix <> pretty (MT.concatMap escape (MT.pa
       | c == '.' = "_o"
       | isAsciiAlnum c = MT.singleton c
       | otherwise = "_x" <> MT.pack (showHex (fromEnum c) "") <> "_"
-
--- | The dotted module name of a sourced file (case kept, extension dropped),
--- which the pool imports so package-relative imports work; a file whose
--- directories have a dot in their names has none, and the pool is given its
--- path to load by location.
-makeImportPath :: Text -> Path -> MDoc
-makeImportPath lib p
-  | any ('.' `elem`) dirs = pretty rel
-  | otherwise = pretty (MT.intercalate "." (map MT.pack (splitDirectories (dropExtension rel))))
-  where
-    rel = planeRelative lib p
-    dirs = init (splitDirectories rel)
 
 -- | A sourced path, normalised, relative to the module plane when it lies
 -- under it.

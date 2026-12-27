@@ -1,0 +1,42 @@
+-- Literals at the ends of what each language's types hold.
+module main (cppI8, cppI8min, cppU64, cppF32, cppInt, cppIntMin, cppAge, rsI8, rsI8min, rsU64, rsI64min, rsF32, rsInt, pyInt, rInt, rI64, rU64)
+import root-cpp
+import root-rust
+import root-py
+import root-r
+source Cpp from "ident.hpp" ("ident" as c1, "ident" as c2, "ident" as c3, "ident" as c4, "ident" as c5)
+source Rust from "ident.rs" ("ident" as s1, "ident_u64" as s2, "ident" as s3, "ident_i64" as s4, "ident_i64" as s5)
+source Py from "ident.py" ("ident" as p1)
+source R from "ident.R" ("ident" as r1, "ident" as r2, "ident" as r3)
+newtype Age = U8
+c1 :: I8 -> I8
+c2 :: U64 -> U64
+c3 :: F32 -> F32
+c4 :: Int -> Int
+c5 :: Age -> Age
+s1 :: I8 -> I8
+s2 :: U64 -> U64
+s3 :: F32 -> F32
+s4 :: Int -> Int
+s5 :: I64 -> I64
+p1 :: Int -> Int
+r1 :: Int -> Int
+r2 :: I64 -> I64
+r3 :: U64 -> U64
+cppI8 = c1 127
+cppI8min = c1 -128
+cppU64 = c2 18446744073709551615
+cppF32 = c3 1e38
+cppInt = c4 2147483647
+cppIntMin = c4 -2147483648
+cppAge = c5 200
+rsI8 = s1 127
+rsI8min = s1 -128
+rsU64 = s2 18446744073709551615
+rsI64min = s5 -9223372036854775808
+rsF32 = s3 1e38
+rsInt = s4 9223372036854775807
+pyInt = p1 9223372036854775808
+rInt = r1 3000000000
+rI64 = r2 9223372036854775807
+rU64 = r3 9007199254740993

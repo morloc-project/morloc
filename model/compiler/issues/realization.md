@@ -82,14 +82,47 @@ preference, then size).
   share the id". A conditional, the common case, is a computed value. No
   witness for the remaining forms.
 - **Placement after normalization can abort a build that placement before
-  it accepted.** [read, 2026-10-26] `placeNormalized` scores and collapses
+  it accepted.** [reproduced, 2026-12-27] `placeNormalized` scores and collapses
   every pool tree again and keeps no earlier placement, so an error raised
   while scoring or collapsing the normalized shape stops the build, as does
   a manifold language its tree's table does not offer (Realize.hs
   `pinTable`). `pickLanguage` can also return a recursion head's language
   that the node's table lacks (its `hostedWith` fallback), which collapse
-  then cannot build. No witness yet. COST-15 condition 5 holds only if
-  these cannot happen.
+  then cannot build. COST-15 condition 5 holds only if these cannot happen.
+  Witness, built in the stdlib workspace, which stops with "a pool tree's
+  manifold cannot be placed in cpp, where it is built; it can be placed in
+  [ py ]". Removing any of the definitions `rootSuite` does not reach
+  (`testBounded64`, `testDeque`, `same0`, `mean`) makes it build, so a placement
+  also depends on code the program does not use:
+
+  ```morloc
+  module main (rootSuite)
+  import root-cpp
+  import unittest
+  rootSuite ::
+    Bool ->
+    Bool
+  rootSuite full64 = suite (runTests full64)
+  runTests full64 =
+    ( group "PartialInto" testPartialInto
+    . group "Combinators" testCombinators
+    )
+  testCombinators :: Test
+  testCombinators =
+    ( testEqual "starling 2" (starling const (seq 42) (const 49) 99) 99
+    )
+  testBounded64 full64
+    ? full64 =
+      ( testEqual "I64" ((vmin :: I64), (vmax :: I64)) (-9223372036854775808, 9223372036854775807)
+      )
+    : id
+  testPartialInto =
+    ( testEqual "tryInto Int -> U8 neg"  (match (@try (tryInto (-1  :: Int) :: U8)) | (Ok _cv) = _cv | (Err _) = (99 :: U8)) (99 :: U8)
+    )
+  mean :: [Real] -> Real
+  testDeque = same0
+  same0 :: Test
+  ```
 - **The realizer's placements are checked only against themselves.**
   [read, 2026-10-25] COST-11. No test enumerates the placements of a small
   tree to confirm the DP finds the least; no test compares the crossings

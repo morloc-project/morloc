@@ -1,0 +1,93 @@
+-- ANN-13: a cached call given a file handle computes again when the file is
+-- rewritten, and only then. Each function says on stderr when it computes.
+module main (put, sumPy, sumCpp, sumR, sumRust, nested, spoiled, stream)
+
+import root-py
+import root-cpp
+import root-r
+import root-rust
+
+source Py from "lib.py" ("total" as totalPy, "spoil", "drain")
+source Cpp from "lib.hpp" ("total" as totalCpp)
+source R from "lib.R" ("total" as totalR)
+source Rust from "lib.rs" ("total" as totalRust)
+
+totalPy :: [Int] -> Int
+totalCpp :: [Int] -> Int
+totalR :: [Int] -> Int
+totalRust :: [Int] -> Int
+spoil :: Str -> [Int] -> Int
+drain :: [Int] -> Int
+
+data Src = NoSrc | Src (IFile [Int])
+
+--' Write a list to a file
+put :: Str -> [Int] -> <IO> ()
+put path xs = do
+  Ok u <- @save 0 path xs
+  u
+
+open :: Str -> <IO> (IFile [Int])
+open path = do
+  Ok f <- @open path :: <IO> (Try Str (IFile [Int]))
+  f
+
+sumOfPy :: IFile [Int] -> Int
+sumOfPy f = totalPy (.[0:] f)
+
+sumOfCpp :: IFile [Int] -> Int
+sumOfCpp f = totalCpp (.[0:] f)
+
+sumOfR :: IFile [Int] -> Int
+sumOfR f = totalR (.[0:] f)
+
+sumOfRust :: IFile [Int] -> Int
+sumOfRust f = totalRust (.[0:] f)
+
+sumOfSrc :: Src -> Int
+sumOfSrc | (Src f) = totalPy (.[0:] f)
+         | _ = 0
+
+sumPy :: Str -> <IO> Int
+sumPy path = do
+  f <- open path
+  c@sumOfPy f
+
+sumCpp :: Str -> <IO> Int
+sumCpp path = do
+  f <- open path
+  c@sumOfCpp f
+
+sumR :: Str -> <IO> Int
+sumR path = do
+  f <- open path
+  c@sumOfR f
+
+sumRust :: Str -> <IO> Int
+sumRust path = do
+  f <- open path
+  c@sumOfRust f
+
+nested :: Str -> <IO> Int
+nested path = do
+  f <- open path
+  c@sumOfSrc (Src f)
+
+spoilOf :: Str -> IFile [Int] -> Int
+spoilOf path f = spoil path (.[0:] f)
+
+--' The file is touched while the cached call runs
+spoiled :: Str -> <IO> Int
+spoiled path = do
+  f <- open path
+  c@spoilOf path f
+
+firstOf :: IStream Int -> <IO> Int
+firstOf s = do
+  Ok xs <- @next s
+  drain xs
+
+stream :: Str -> <IO> Int
+stream path = do
+  Ok s <- @open path :: <IO> (Try Str (IStream Int))
+  c@firstOf s

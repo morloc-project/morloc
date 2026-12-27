@@ -1,0 +1,48 @@
+-- REAL-2: a tuple literal at a packed type is built in one language and its
+-- elements are called in theirs, though every language has functions of the
+-- same names.
+module main (inPy, inCpp, fromPy, fromCpp, mapped, nested, made)
+
+import root-py
+import root-cpp
+import root-r
+
+newtype Pair = (Int, Int)
+type Py => Pair = "dict"
+type Cpp => Pair = "PairT"
+instance Packable (Int, Int) Pair where
+  source Py from "lib.py" ("packPair" as pack, "unpackPair" as unpack)
+  source Cpp from "lib.hpp" ("packPair" as pack, "unpackPair" as unpack)
+
+source Py from "lib.py" ("inc" as pinc, "total" as ptotal, "call" as pcall)
+source Cpp from "lib.hpp" ("inc" as cinc, "total" as ctotal, "call" as ccall)
+source R from "lib.R" ("inc" as rinc)
+
+pinc :: Int -> Int
+cinc :: Int -> Int
+rinc :: Int -> Int
+ptotal :: Pair -> Int
+ctotal :: Pair -> Int
+pcall :: (Int -> Int) -> Int -> Int
+ccall :: (Int -> Int) -> Int -> Int
+
+inPy :: Int -> Int
+inPy x = ptotal (cinc x, rinc x)
+
+inCpp :: Int -> Int
+inCpp x = ctotal (pinc x, rinc x)
+
+fromPy :: Int -> Int
+fromPy x = pcall (\y -> ctotal (pinc y, rinc y)) x
+
+fromCpp :: Int -> Int
+fromCpp x = ccall (\y -> ptotal (cinc y, rinc y)) x
+
+mapped :: [Int] -> [Int]
+mapped xs = map (\y -> ctotal (pinc y, rinc y)) xs
+
+nested :: Int -> Int
+nested x = pinc (ctotal (rinc x, pinc (cinc x)))
+
+made :: Int -> Pair
+made x = (cinc x, rinc x)

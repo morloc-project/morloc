@@ -122,3 +122,21 @@ result, so a later call submits a new job. A label that also asks for
 `cache` stores the result as any cached call does (ANN-4). A job that fails
 keeps its files, so its stderr can be read.
 
+### ANN-13 A file handle adds its path and its contents to a cache key
+Intent: ruled 2026-12-26
+Tests: spec-ann-13-1
+Code: conforms 2026-12-27
+
+An `IFile` among a cached call's arguments, wherever it sits in one, counts
+as its path and the bytes of its file. A file rewritten between two calls
+makes the second a miss, even when its size and time stamps look the same; a
+file rewritten with the same bytes is a hit. If the file changes while the
+call runs, the result is returned and not stored.
+
+A hash may be reused within a process while the file's device, inode, size
+and both time stamps are what they were, and its change time was already old
+when it was read.
+
+An `IStream` or `OStream` argument is refused: reading or writing one moves
+it, which a hit would skip. A path passed as a `Str` is text: that its file
+does not change is part of the user's claim (ANN-4).

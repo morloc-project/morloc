@@ -25,6 +25,13 @@ generated_types:
     default: list
     kinds:
       list: { form: list, legacy: [list] }
+# The integers each morloc type holds in R (NUM-1, NUM-3); a literal outside
+# is refused (NUM-5).
+integer_holds:
+  Int: double
+  I64: [-9223372036854775807, 9223372036854775807]
+  U64: [0, 9223372036854775807]
+  UInt: [0, 9223372036854775807]
 preamble:
   # bit64 provides the 'integer64' S3 class used by R to represent
   # Int64 / UInt64 / IFile handles (stdlib/root-r/main.loc). Loaded
@@ -42,9 +49,10 @@ preamble:
   # .libPaths() so a package of the program's closure loads with library().
   # Guarded so a missing dir adds no noise.
   - 'if (dir.exists(.morloc.libdir)) .libPaths(c(list.dirs(.morloc.libdir, recursive = FALSE), .libPaths()))'
-  - 'mlc_source_path <- function(p) if (startsWith(p, "/")) p else { src <- normalizePath(file.path(.morloc.pooldir, "..", "..", "..", p), mustWork=FALSE); cwd <- file.path(".", p); if (file.exists(src)) src else if (file.exists(cwd)) cwd else file.path(.morloc.libdir, p) }'
-  # Loads a file into the sourced file that asks for it (SRC-11).
-  - '.morloc.source <- function(p) source(mlc_source_path(p), local = topenv(parent.frame()), chdir = TRUE)'
+  # Loads a file into a sourced file's environment, which remembers the file's
+  # directory: the files it asks for are named from there (SRC-12).
+  - 'mlc_load_file <- function(path, env) { outer <- attr(env, "mlc_dir"); attr(env, "mlc_dir") <- dirname(path); on.exit(if (!is.null(outer)) attr(env, "mlc_dir") <- outer); source(path, local = env, chdir = TRUE) }'
+  - '.morloc.source <- function(p) { env <- topenv(parent.frame()); near <- file.path(attr(env, "mlc_dir"), p); mlc_load_file(if (startsWith(p, "/")) p else if (length(near) && file.exists(near)) near else file.path(.morloc.libdir, p), env) }'
   # User R files load further files with .morloc.source and may read these
   # paths, so they are also bound where user files run.
   - 'local(for (name in c(".morloc.source", ".morloc.pooldir", ".morloc.libdir")) assign(name, get(name), envir = globalenv()))'
