@@ -1,0 +1,30 @@
+ats ["10", "40", "failed", "40", "10", "failed", "failed", "failed", "failed", "failed"]
+  py agrees
+  cpp agrees
+  rust agrees
+  r agrees
+cuts 294 cases, 294 as Python slices
+  py agrees
+  cpp agrees
+  rust agrees
+  r agrees
+pows ["81", "1", "-8", "-1", "1", "failed", "failed", "failed"]
+  py agrees
+  cpp agrees
+  rust agrees
+  r agrees
+reads ["[1,2]", "[]", "failed", "failed", "failed", "failed", "failed", "failed"]
+  py agrees
+  cpp agrees
+  rust agrees
+  r agrees
+braces ["{a\u0000b} {{x}} 'a\u0000b' \\ %s {0}", "{\u0000} {{x}} '\u0000' \\ %s {0}"]
+  py agrees
+  cpp agrees
+  rust agrees
+  r refused: Error: r does not support embedded NUL bytes in strings (at args[0][0] (byte 1 of 3))
+braces ["{a} {{x}} 'a' \\ %s {0}", "{} {{x}} '' \\ %s {0}", "{{}} {{x}} '{}' \\ %s {0}", "{'\"} {{x}} ''\"' \\ %s {0}", "{{s}} {{x}} '{s}' \\ %s {0}", "{\\n} {{x}} '\\n' \\ %s {0}", "{%d} {{x}} '%d' \\ %s {0}"]
+  py agrees
+  cpp agrees
+  rust agrees
+  r agrees

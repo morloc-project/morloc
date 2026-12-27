@@ -54,6 +54,7 @@ model|spec format and test citations (model/check.sh)|python3|seconds|in unit
 tla|TLA+ models (model/runtime/tla/check.sh)|java 11+|10 min|
 lint|portability lint of shell and make files|python3|seconds|shard 1
 pool-sources|C++/Rust pool sources of the goldens, unbuilt: -- emit OUT (-p selects goldens), or -- diff A B|setup, python3|minutes|
+export-slices|every Rust golden with several exports builds with each one alone (cargo check); -p selects goldens|setup, cargo|2 min|shard 1
 typecheck-bench|typecheck stress programs under a time limit (perf typechecking --check)|setup|1 min|shard 1
 concurrency|bidirectional callbacks between pools|setup|1 min|shard 1
 daemon|nexus daemon, router, HTTP/TCP/socket, SHM leaks|setup|1-2 min|shard 1
@@ -71,7 +72,7 @@ stubs-oracle|every golden builds from morloc stubs in place of its local sources
 manager|mim serving path|mim, docker or podman|minutes|
 perf|performance model benchmarks (model/performance)|setup, quiet machine|1 hour|
 quick|model lint unit|||
-ci|what CI runs: shard 1 runs rust lint typecheck-bench concurrency daemon packet-io expose runtime-install rust-cache recursion-depth, then every shard runs haskell|||
+ci|what CI runs: shard 1 runs rust lint typecheck-bench concurrency daemon packet-io expose runtime-install rust-cache export-slices recursion-depth, then every shard runs haskell|||
 all|every suite except setup tla perf manager|||
 '
 
@@ -223,6 +224,7 @@ suite() {
             local emit_pat=()
             [[ -n "$PATTERN" && "${EXTRA[0]:-}" == emit ]] && emit_pat=(-p "$PATTERN")
             "$TS/tools/pool-sources" ${EXTRA[@]+"${EXTRA[@]}"} ${JOBS:+-j "$JOBS"} ${emit_pat[@]+"${emit_pat[@]}"} ;;
+        export-slices) "$TS/tools/export-slices" ${JOBS:+-j "$JOBS"} ${PATTERN:+-p "$PATTERN"} ${EXTRA[@]+"${EXTRA[@]}"} ;;
         typecheck-bench) runtime_env python3 "$ROOT/model/performance/benchmarks/perf.py" typechecking --check ;;
         concurrency) runtime_env "$SUITES/concurrency/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
         daemon) runtime_env "$SUITES/daemon/run-tests.sh" ${EXTRA[@]+"${EXTRA[@]}"} ;;
@@ -254,12 +256,12 @@ expand() {
         quick) echo model lint unit ;;
         ci)
             if [[ -z "$shard_index" || "$shard_index" == 1 ]]; then
-                echo rust lint typecheck-bench concurrency daemon packet-io expose runtime-install rust-cache
+                echo rust lint typecheck-bench concurrency daemon packet-io expose runtime-install rust-cache export-slices
                 linux && echo recursion-depth
             fi
             echo haskell ;;
         all) echo model lint rust haskell integration typecheck-bench concurrency daemon packet-io \
-                  expose runtime-install rust-cache recursion-depth standalone stress mcp errors ;;
+                  expose runtime-install rust-cache export-slices recursion-depth standalone stress mcp errors ;;
         *) echo "$1" ;;
     esac
 }

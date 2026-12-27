@@ -1,0 +1,33 @@
+--' Edge cases every language and the nexus must agree on
+--'
+--' Each returns a text, "failed" where the case is a recoverable failure: the
+--' wording of a failure may differ by language.
+module cases (at, cut, readInts, brace)
+
+import root
+
+--' An element by its index (COLL-4)
+at :: [Int] -> I64 -> Str
+at xs i = match (@try (.[i] xs))
+  | (Ok x) = @show x
+  | (Err _) = "failed"
+
+--' A slice by start, stop and stride (COLL-3)
+cut :: [Int] -> (I64, I64, I64) -> Str
+cut xs k = match (@try (.[a:b:s] xs))
+  | (Ok ys) = @show ys
+  | (Err _) = "failed"
+  where
+    a = .0 k
+    b = .1 k
+    s = .2 k
+
+--' A list decoded from a text
+readInts :: Str -> Str
+readInts s = match (@read s :: Try Str [Int])
+  | (Ok ys) = @show ys
+  | (Err _) = "failed"
+
+--' Braces and quotes beside an interpolation (LIT-5)
+brace :: Str -> Str
+brace s = "{#{s}} {{x}} '#{s}' \\ %s {0}"

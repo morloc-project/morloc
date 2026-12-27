@@ -263,7 +263,7 @@ jobs:
       # plausible zeros.
       - name: Test the runtime suites
         if: matrix.shard == 1
-        run: ./test-suite/run --ci lint typecheck-bench concurrency daemon packet-io expose
+        run: ./test-suite/run --ci lint typecheck-bench concurrency daemon packet-io expose export-slices
         timeout-minutes: 20
 
       ##### TEMPORARY DISABLE

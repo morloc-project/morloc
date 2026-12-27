@@ -38,12 +38,18 @@ GOLDEN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
 LANG_RE = re.compile(rb"cpp|rust|\brs\b", re.IGNORECASE)
 POOL_LANGS = ("cpp", "rust")
 SOURCE_EXT = (".cpp", ".hpp", ".h", ".rs", ".toml", ".lock")
-IGNORE = shutil.ignore_patterns("*-build", "*.tmp.*", "pools", "target", "__pycache__", "*.err", "obs.txt")
+SKIP_NAMES = shutil.ignore_patterns("*-build", "*.tmp.*", "pools", "target", "__pycache__", "*.err", "obs.txt")
 LINE_TIMEOUT = 600
 SETUP_COMMANDS = {"rm", "mkdir", "cp", "ln", "mv", "touch", ":", "echo", "printf"}
 CRATE_RE = re.compile(rb"pool_[0-9a-f]{16}")
 POOL_PACKAGE_RE = re.compile(rb'name = "pool_[0-9a-f@A-Z_]+"')
 BUILD_TIME_RE = re.compile(rb'"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"')
+
+
+def not_sources(path, names):
+    """What an earlier build left: its directories, and programs, which are large."""
+    skip = SKIP_NAMES(path, names)
+    return skip | {n for n in names if n not in skip and os.path.isfile(os.path.join(path, n)) and os.path.getsize(os.path.join(path, n)) > 1_000_000}
 
 
 def discover():
@@ -115,7 +121,7 @@ def emit_one(test, out, work, env):
         return name, "none", "no cpp or rust in its sources"
     src = os.path.join(work, name)
     shutil.rmtree(src, ignore_errors=True)
-    shutil.copytree(test, src, ignore=IGNORE, symlinks=True)
+    shutil.copytree(test, src, ignore=not_sources, symlinks=True)
     dry = subprocess.run(["make", "-n"], cwd=src, env=env, capture_output=True, text=True)
     if dry.returncode != 0:
         return name, "skip", "make -n failed: " + dry.stderr.strip().splitlines()[-1:][0] if dry.stderr.strip() else "make -n failed"

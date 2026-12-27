@@ -1,0 +1,10 @@
+--' The cases of `**`, which the nexus does not evaluate
+module powers (pow)
+
+import root
+
+--' A power (NUM-12)
+pow :: (I64, I64) -> Str
+pow k = match (@try (.0 k ** .1 k))
+  | (Ok y) = @show y
+  | (Err _) = "failed"

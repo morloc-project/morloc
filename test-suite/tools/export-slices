@@ -1,0 +1,152 @@
+#!/usr/bin/env -S python3 -I
+"""Check that a Rust program builds whichever of its functions it exports.
+
+    export-slices [-j N] [-p REGEX] [--per N] [--keep DIR]
+
+What a pool holds depends on what the program exports, so a golden that builds
+whole says little of its parts. For each golden written in Rust alone with
+two or more exports, this writes the program once per export, with that one
+alone (at most --per of them, spread over the list), has the compiler emit its
+pool without building it (MORLOC_TEST_EMIT_ONLY=1), and runs cargo check over
+all the pools as one workspace.
+
+Exits 1 when the compiler or cargo refuses a slice. Run it under memguard.
+"""
+
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+GOLDEN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "golden")
+SKIP_NAMES = shutil.ignore_patterns("*-build", "*.tmp.*", "pools", "target", "__pycache__", "*.err", "obs.txt")
+MODULE_RE = re.compile(r"^module\s+[\w.]+\s*\(([^)*]*)\)", re.M)
+OTHER_LANG_RE = re.compile(r"import [\w-]+-(py|cpp|r)\b|source (Py|Cpp|R) ")
+CRATE_RE = re.compile(r'^name = "(pool_[0-9a-f]+)"', re.M)
+
+
+def not_sources(path, names):
+    """What an earlier build left: its directories, and programs, which are large."""
+    skip = SKIP_NAMES(path, names)
+    return skip | {n for n in names if n not in skip and os.path.isfile(os.path.join(path, n)) and os.path.getsize(os.path.join(path, n)) > 1_000_000}
+
+
+def spread(xs, n):
+    """At most n of xs, evenly spaced."""
+    return xs if len(xs) <= n else [xs[i * len(xs) // n] for i in range(n)]
+
+
+def slices(pattern, per):
+    """(golden, its directory, program text, module match, export)"""
+    out = []
+    for path, dirs, files in os.walk(GOLDEN):
+        dirs[:] = sorted(d for d in dirs if not d.endswith("-build"))
+        if "main.loc" not in files or "SKIP" in files:
+            continue
+        name = os.path.basename(path)
+        if pattern and not re.search(pattern, name):
+            continue
+        with open(os.path.join(path, "main.loc"), encoding="utf-8") as h:
+            code = re.sub(r"^--.*$", "", h.read(), flags=re.M)
+        found = MODULE_RE.search(code)
+        if "root-rust" not in code or OTHER_LANG_RE.search(code) or not found:
+            continue
+        names = [x.strip() for x in found[1].split(",")]
+        names = [x for x in names if re.fullmatch(r"[a-z]\w*", x)]
+        if len(names) > 1:
+            out += [(name, path, code, found, f) for f in spread(names, per)]
+    return out
+
+
+def emit(work, item):
+    """Emit one slice. The error text, or None; and the pool's crate, or None."""
+    name, path, code, found, export = item
+    here = os.path.join(work, "src", f"{name}__{export}")
+    shutil.copytree(path, here, ignore=not_sources)
+    with open(os.path.join(here, "main.loc"), "w", encoding="utf-8") as h:
+        h.write(code[: found.start(1)] + export + code[found.end(1) :])
+    run = subprocess.run(
+        ["morloc", "make", "-o", "prog", "main.loc"], cwd=here, capture_output=True, text=True,
+        env={**os.environ, "MORLOC_TEST_EMIT_ONLY": "1"})
+    if run.returncode != 0:
+        return run.stderr + run.stdout, None
+    pool = os.path.join(here, "prog-build", "pools", "rust")
+    return None, pool if os.path.exists(os.path.join(pool, "Cargo.toml")) else None
+
+
+def join_workspace(pool):
+    """Make the pool's crate a member of an outer workspace; its name."""
+    path = os.path.join(pool, "Cargo.toml")
+    with open(path, encoding="utf-8") as h:
+        text = h.read()
+    with open(path, "w", encoding="utf-8") as h:
+        h.write(re.sub(r"^\[workspace\]\n", "", text, flags=re.M))
+    return CRATE_RE.search(text)[1]
+
+
+def check(work, pools, jobs):
+    """Errors by crate, of one cargo check over all the pools."""
+    with open(os.path.join(work, "Cargo.toml"), "w", encoding="utf-8") as h:
+        h.write('[workspace]\nresolver = "2"\nmembers = [\n' + "".join(f"  {json.dumps(p)},\n" for p in pools) + "]\n")
+    run = subprocess.run(
+        ["cargo", "check", "--workspace", "--keep-going", "--offline", "--message-format=json", "-j", str(jobs)],
+        cwd=work, capture_output=True, text=True,
+        env={**os.environ, "RUSTC_BOOTSTRAP": "1", "CARGO_TARGET_DIR": os.path.join(work, "target")})
+    errors, checked = {}, set()
+    for line in run.stdout.splitlines():
+        msg = json.loads(line)
+        if msg["reason"] == "compiler-artifact":
+            checked.add(msg["target"]["name"])
+        elif msg["reason"] == "compiler-message" and msg["message"]["level"] == "error":
+            errors.setdefault(msg["target"]["name"], []).append(msg["message"]["message"])
+    return errors, checked, run.stderr
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-j", type=int, default=6)
+    ap.add_argument("-p", default="")
+    ap.add_argument("--per", type=int, default=8)
+    ap.add_argument("--keep", default="")
+    args = ap.parse_args()
+    start = time.time()
+    todo = slices(args.p, args.per)
+    if not todo:
+        sys.exit("export-slices: no golden matches")
+    work = args.keep or tempfile.mkdtemp(prefix="export-slices.")
+    os.makedirs(work, exist_ok=True)
+    failed, label = 0, {}
+    try:
+        with cf.ThreadPoolExecutor(args.j) as pool:
+            for item, (err, crate) in zip(todo, pool.map(lambda i: emit(work, i), todo)):
+                what = f"{item[0]} {item[4]}"
+                if err is not None:
+                    failed += 1
+                    print(f"FAIL {what}: morloc make\n{err[-800:]}")
+                elif crate:
+                    label[join_workspace(crate)] = (what, crate)
+        print(f"{len(todo)} slices, {len(label)} with a Rust pool, emitted in {time.time() - start:.0f} s", flush=True)
+        errors, checked, log = check(work, [c for _, c in label.values()], args.j) if label else ({}, set(), "")
+        for crate, (what, _) in label.items():
+            if crate in errors:
+                failed += 1
+                print(f"FAIL {what}: " + "; ".join(dict.fromkeys(errors[crate]))[:400])
+            elif crate not in checked:
+                failed += 1
+                print(f"FAIL {what}: cargo did not check it")
+        if label and not checked:
+            print(log[-3000:])
+        print(f"{failed} failed, {time.time() - start:.0f} s")
+    finally:
+        if not args.keep:
+            shutil.rmtree(work, ignore_errors=True)
+    sys.exit(1 if failed else 0)
+
+
+main()
