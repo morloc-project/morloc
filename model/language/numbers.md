@@ -150,3 +150,14 @@ it costs what the language's own does. The value is checked where it enters
 the program and where it crosses to another language (NUM-4), so a result out
 of range may be an error there. A program that must not depend on the choice of
 language keeps its results in range or uses a wider type.
+
+### NUM-12 An integer to a negative power is a recoverable failure
+Intent: ruled 2026-12-27
+Tests: spec-num-12-1
+Code: conforms 2026-12-27
+
+`x ** n` on an integer type with `n` negative fails, in every language, as
+FAIL-4 failures do, whatever `x` is: the value has no integer form. NUM-11
+does not cover it, since no wrapped or wider result stands for it. A power
+that fits the type is exact in every language that holds the type exactly
+(NUM-3).

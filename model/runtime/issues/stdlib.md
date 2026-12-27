@@ -35,9 +35,6 @@ placement.
   `partition`, `unique`, `scanl`, `groupSort` and `cons` do the same, and
   `find` returns null. `for (x in xs)` and `c(list(x), xs)` strip the
   integer64 class (core.R:401-477, 525-570). Violates NUM-3.
-- **root-cpp `**` on I64 and U64 goes through double.** `3 ** 39` gives
-  4052555153018976256, exact is 4052555153018976267 (core.hpp:233,
-  `std::pow`). Python, R and Rust are exact. Violates NUM-2.
 - **Real `%` is wrong in C++, R and Rust, Real `//` in C++ and Rust.**
   `1e17 % 3` is 0 (exact 1), `1.0 % 0.1` is 0 (0.0999...), `5 % inf` is nan
   (5), `1.0 // 0.1` is 10 (9, as Python and R give). They compute

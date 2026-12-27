@@ -1,0 +1,24 @@
+-- NUM-12: an integer to a negative power fails, catchably, in every
+-- language; a real to a negative power is its reciprocal.
+module main (power, caught, wide, real)
+
+import root-py
+
+source Py from "id.py" ("ident")
+
+ident :: Int -> Int
+
+power :: Int -> Int -> Int
+power x n = ident x ** ident n
+
+caught :: Int -> Int -> Str
+caught x n = match (@try (power x n))
+  | (Ok _) = "a value"
+  | (Err _) = "failed"
+
+--' Zero to a power past 32 bits
+wide :: I64 -> I64
+wide n = 0 ** n
+
+real :: Real -> Real
+real x = x ** -1.0
