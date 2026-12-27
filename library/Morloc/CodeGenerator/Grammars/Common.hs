@@ -1462,24 +1462,19 @@ collectSerialObjects = concatMap serialObjectsOfAST . allSerialASTs
 variantWireArms ::
   Monad m =>
   (TypeF -> m MDoc) ->
-  Map.Map Int ([SerialAST], [SerialAST], SerialAST) ->
-  [SerialManifold] ->
+  [SerialAST] ->
   m (Map.Map Text [(Text, [SerialAST])])
-variantWireArms renderType closureAsts es =
+variantWireArms renderType wireForms =
   Map.fromListWith (const id) <$> mapM keyed variants
   where
-    variants = [(sv, as) | sv@(SerialVariant _ _ _ _ as@(_ : _)) <- serialVariantsOf (wireASTs closureAsts es)]
+    variants = [(sv, as) | sv@(SerialVariant _ _ _ _ as@(_ : _)) <- serialVariantsOf wireForms]
     keyed (sv, as) = (\n -> (render n, as)) <$> renderType (unpackedAsTypeF (serialAstToType sv))
 
 -- | The `data` types an occurrence of which has an arm field that does not
 -- write as it is held: a template of one is marshalled at each instance.
-convertingVariants :: Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold] -> Set.Set TVar
-convertingVariants closureAsts es =
-  Set.fromList [gv | SerialVariant _ (FV gv _) _ _ as <- serialVariantsOf (wireASTs closureAsts es), any (any fieldConverts . snd) as]
-
--- | Every serial form a pool writes or reads, its closures' included.
-wireASTs :: Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold] -> [SerialAST]
-wireASTs closureAsts es = concatMap allSerialASTs es <> concat [cs <> bs <> [r] | (cs, bs, r) <- Map.elems closureAsts]
+convertingVariants :: [SerialAST] -> Set.Set TVar
+convertingVariants wireForms =
+  Set.fromList [gv | SerialVariant _ (FV gv _) _ _ as <- serialVariantsOf wireForms, any (any fieldConverts . snd) as]
 
 -- | Every payload-bearing variant the wire forms reach, closure signatures
 -- included, each with its arms closed under it.

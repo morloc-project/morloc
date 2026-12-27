@@ -1,0 +1,22 @@
+-- GEN-6: a record the program does not use, which refers to itself and holds
+-- a type from a sourced file, cannot be written in its package's file. It is
+-- left out, as is a `data` type of the same shape, and the program builds.
+module main (go)
+
+import root-rust
+
+data Chain = End | Link Int Chain
+data Rust => Chain = "Chain"
+
+record Tree where
+  label :: Chain
+  kids :: [Tree]
+
+data Bush = Leaf | Fork Chain Bush
+
+source Rust from "s.rs" ("mkChain", "keyChain")
+mkChain :: Int -> Chain
+keyChain :: Chain -> Int
+
+go :: Int -> Int
+go n = keyChain (mkChain n)

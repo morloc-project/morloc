@@ -51,8 +51,8 @@ language's default record kind, with a deprecation warning at the line.
 
 ### GEN-4 A generated type's name is derived from its package
 Intent: ruled 2026-12-05
-Tests: spec-gen-4-1, spec-gen-4-2, spec-gen-4-3, spec-gen-4-5
-Code: conforms 2026-12-05
+Tests: spec-gen-4-1, spec-gen-4-2, spec-gen-4-3, spec-gen-4-5, spec-gen-4-6
+Code: deviates (issues/records.md: `Try` in C++)
 
 The public name of a generated type `T` declared in any module of package
 `l/p` (PKG-1) is a fixed prefix, then the library, then the package, then
@@ -87,7 +87,7 @@ the generated code names is not among them (GEN-6).
 
 ### GEN-6 The definitions are written to files the pool reads first
 Intent: ruled 2026-12-05
-Tests: spec-gen-6-1, spec-gen-6-2, spec-gen-6-3, spec-gen-6-4, spec-gen-6-5
+Tests: spec-gen-6-1, spec-gen-6-2, spec-gen-6-3, spec-gen-6-4, spec-gen-6-5, spec-gen-6-6
 Code: deviates (issues/records.md)
 
 A pool in language `L` has every generated type of the program's closure,
@@ -192,13 +192,14 @@ written against.
 
 ### GEN-10 A generated type that cannot be written alone stays in the pool
 Intent: ruled 2026-11-15
-Tests: spec-gen-10-1
+Tests: spec-gen-10-1, spec-gen-10-2
 Code: deviates (issues/records.md)
 
 A generated type whose field names a type no generated file can import (a
 user-written type from a sourced file, a type with no dependency
 namespace), or whose field holds such a type, or that has no module to be
-written in (a record named like a type the compiler defines), is defined
+written in (a record named like a type the compiler defines), or, in Rust,
+that is named like a prelude type or trait (`Box`, `Fn`), is defined
 only inside the pool, after the sourced files, in a pool-private namespace
 (C++ `mlc_pool::`, Rust `crate::mlc_pool`). It is absent from the generated
 file and from `morloc types`, which says so; sources cannot name it.
@@ -259,7 +260,7 @@ without the pool's bounded-stack drain (STATE-8).
 
 ### GEN-14 A generated record or a `data` type converts its own fields, once per write
 Intent: ruled 2026-11-17
-Tests: spec-gen-14-1, spec-gen-14-2, spec-gen-14-3, spec-gen-14-4, spec-gen-14-5, spec-gen-14-6, spec-gen-14-7, spec-gen-14-8, spec-gen-14-9, spec-gen-14-10, spec-gen-14-11, spec-gen-14-12
+Tests: spec-gen-14-1, spec-gen-14-2, spec-gen-14-3, spec-gen-14-4, spec-gen-14-5, spec-gen-14-6, spec-gen-14-7, spec-gen-14-8, spec-gen-14-9, spec-gen-14-10, spec-gen-14-11, spec-gen-14-12, spec-gen-14-13
 Code: conforms 2026-11-17
 
 In C++ and Rust a generated record, and every `data` type, generated or

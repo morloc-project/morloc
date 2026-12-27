@@ -185,3 +185,9 @@
   refuse such a program (GEN-5), or order the definitions across the
   files. Not reproduced: it needs two installed packages that import each
   other.
+- **`Try` has no public name in C++.** [reproduced, 2026-12-27] GEN-4 puts
+  it at `mlc::types::_builtin::Try`, as Python and Rust do, but the C++ pool
+  declares it in the global namespace as `Try`, and only when the program
+  uses it. `morloc stubs` says a C++ function whose type names it can have no
+  stub. Moving it breaks sources that write `Try<...>` bare; the fix is the
+  home Rust.hs `translate` adds, in Cpp.hs.

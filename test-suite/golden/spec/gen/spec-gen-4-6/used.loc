@@ -1,0 +1,14 @@
+-- GEN-4: the compiler's own `Try` is `crate::mlc::types::_builtin::Try` in
+-- Rust, whether the program uses it (`used`) or only a sourced file names it
+-- (`unused`).
+module main (half)
+
+import root-rust
+
+source Rust from "f.rs" ("try_half")
+try_half :: Int -> Try Str Int
+
+half :: Int -> Int
+half n = match (try_half n)
+  | (Ok m) = m
+  | (Err _) = 0

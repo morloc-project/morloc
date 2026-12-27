@@ -210,10 +210,9 @@ noExtras :: Extras
 noExtras = Extras Map.empty Map.empty Map.empty Map.empty
 
 -- | The unused generated types of the closure in a language, given the
--- names of those the pool uses.
-extraDefs :: Lang -> Set.Set TVar -> MorlocMonad Extras
-extraDefs lang used = do
-  homes <- MM.gets stateTypeHomes
+-- places the language gives its types and the names of those the pool uses.
+extraDefs :: Lang -> Map.Map TVar TypeHome -> Set.Set TVar -> MorlocMonad Extras
+extraDefs lang homes used = do
   gscope <- MM.getGeneralScope
   (cscope, _) <- getScope lang
   let cands = Set.difference (Map.keysSet homes) used

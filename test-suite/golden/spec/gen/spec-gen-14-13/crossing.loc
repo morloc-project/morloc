@@ -1,0 +1,30 @@
+-- GEN-14: the same type as in within.loc, sent to Python and back, crosses with
+-- its packed field converted.
+module main (crossing)
+
+import root
+import root-rust
+import root-py
+
+newtype Pay = Int
+type Rust => Pay = "Pay"
+
+instance Packable Int Pay where
+  source Rust from "pay.rs" ("pay_pack" as pack, "pay_unpack" as unpack)
+
+source Rust from "pay.rs" ("mkp", "keyp")
+mkp :: Int -> Pay
+keyp :: Pay -> Int
+
+data Bx = Bx Pay Int | NoBox
+
+readBox :: Bx -> Int
+readBox b = match b
+  | (Bx q k) = keyp q + k
+  | NoBox = 0
+
+source Py from "s.py" ("pyid")
+pyid :: a -> a
+
+crossing :: Int -> Int -> Int
+crossing n k = readBox (pyid (? k > 0 = Bx (mkp n) k : NoBox))

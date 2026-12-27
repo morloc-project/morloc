@@ -97,32 +97,12 @@ Generated code that a language's own tools refuse.
   field-name rule in lang.yaml, checked at the record declaration
   (briefs/B8-B9.md).
 - [read, 2026-11-15] The generated Rust arm aliases of a pool-private
-  `data` type (`<name>_<Ctor>`, declared at the crate root) are not checked
-  against the crate root's other names, as public types' are (Rust.hs
-  planRustPublic collision check); a clash with another generated type or a
-  sourced file's item reaches rustc as E0428 instead of a morloc error.
+  `data` type (`<name>_<Ctor>`, declared in the pool's private module) are
+  not checked against that module's other names, as public types' are
+  (Rust.hs planRustPublic collision check); a clash with another generated
+  type reaches rustc as E0428 instead of a morloc error.
   Likewise the crate root's `mlc` module, declared when the pool generates
   arms or handles, clashes with a sourced `mod mlc`.
-- [reproduced, 2026-11-21] A Rust pool does not build when a user `data`
-  type is named like a type in Rust's prelude. With `data Box = Box Pay Int
-  | NoBox` and a record with a field of type `Box`, the generated record's
-  derives resolve `Box` to `std::boxed::Box` ("`Box` doesn't implement
-  `Debug`", "the trait bound `Box: Default` is not satisfied"); renaming
-  the type to `Bx` builds. Generated type names need qualifying, or a
-  prelude name refusing with a message.
-- [reproduced, 2026-11-21] A Rust pool for a `data` type whose arm holds
-  a user-mapped newtype (`data Bx = Bx Pay Int | NoBox`, `newtype Pay =
-  Int`, `type Rust => Pay = "Pay"`, a Packable instance) may not compile,
-  depending on which functions are exported: golden own7-matrix-rust's
-  main.loc with its export list cut to
-  `(c000, c288, c056, c348)` fails rustc E0277 "`Pay: ToVoidstar` is not
-  satisfied" in the generated `Bx` impls (the whole list builds). Same
-  result before and after the 2026-11-21 Rust marking change. Narrower
-  (2026-11-21): the export list `(c558)` alone fails, a one-function
-  `readBox (Bx (mkp n) j)` fails, and `(c546, c558)` builds: with the
-  recursive `c546lp` in the pool the arm's impls call
-  `variant_payload_converted` with `pay_unpack`, without it they call
-  `variant_payload` on the raw `Pay`.
 - **Four keyword policies.** [read, 2026-11-30] C++ refuses keyword names
   only in generated public headers (Cpp.hs ~3426, ~3619) with its keyword
   list hard-coded (~3720); Rust escapes with `r#` and keeps its keywords

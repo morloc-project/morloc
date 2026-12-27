@@ -847,7 +847,7 @@ translate srcs es = do
       named = dataNamesIn poolTypes
   (gdefs, gfails) <- genDefs cppLang (Set.fromList [g | (g, _, _, _) <- uses] <> named)
   (ddefs, dfails) <- dataDefs cppLang named
-  extras <- extraDefs cppLang (typeNamesIn poolTypes <> Set.fromList [g | (g, _, _, _) <- uses] <> named)
+  extras <- extraDefs cppLang typeHomes (typeNamesIn poolTypes <> Set.fromList [g | (g, _, _, _) <- uses] <> named)
   intrAsts <- inPoolSerialASTs cppLang es
   depRoots <- depNamespaces "cpp"
   depGuards <- dependencyHeaderGuards
@@ -993,9 +993,10 @@ makeCppCode depGuards labels srcs es0 segs0 univeralScopeMap closureTable0 stage
   let closureGen = ClosureGen reifyThunks stageTable papplyHeads
 
   intrAsts <- CMS.gets translatorIntrinsicAsts
-  (autoDecl, autoFwds, autoLate) <- generateRecords (cppLowerConfig sc closureGen) (concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureTable0)
+  let wireForms = concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureTable0
+  (autoDecl, autoFwds, autoLate) <- generateRecords (cppLowerConfig sc closureGen) wireForms
   (varWrappers, varArms, varFwds, varSerial, varLate) <-
-    generateCppVariants (cppLowerConfig sc closureGen) closureTable0 es
+    generateCppVariants (cppLowerConfig sc closureGen) wireForms es
   -- Converting marshallers follow the template's closure machinery.
   let signatures = stageLookupDoc stageTable : varLate <> autoLate <> signatures0
   enumDecl <- generateCppEnums es
@@ -3394,10 +3395,10 @@ collectCppVariants = concatMap (runIdentity . foldWithSerialManifoldM fm)
 -- type; only marshalling for a user-mapped one.
 generateCppVariants ::
   LowerConfig CppTranslatorM ->
-  Map.Map Int ([SerialAST], [SerialAST], SerialAST) ->
+  [SerialAST] ->
   [SerialManifold] ->
   CppTranslator ([MDoc], [MDoc], [MDoc], [MDoc], [MDoc])
-generateCppVariants cfg closureAsts es = do
+generateCppVariants cfg wireForms es = do
   ddefs0 <- CMS.gets translatorDataDefs
   -- A template some instance of which holds a function is marshalled at
   -- each instance, whose closures are wired by name; any other once for
@@ -3405,7 +3406,7 @@ generateCppVariants cfg closureAsts es = do
   let perInstance = Set.fromList ([gv | (FV gv _, _, arms) <- collectCppVariants es, any holdsFunF (concatMap snd arms)]
                       <> [gv | (gv, dd) <- Map.toList ddefs0, any holdsFunF (concatMap snd (ddArms dd))])
   named <- mapM occurrence (collectCppVariants es)
-  wireArms <- variantWireArms cppTypeOf closureAsts es
+  wireArms <- variantWireArms cppTypeOf wireForms
   -- Merged by rendered name: one declaration per name.
   parts <- mapM (uncurry (merged perInstance wireArms)) (Map.toList (Map.fromListWith (flip (<>)) named))
   (tdecls, tbodies, tfwds, tserials) <- templateDecls perInstance

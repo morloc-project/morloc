@@ -1,0 +1,26 @@
+-- GEN-14: a `data` type whose arm holds a packed type is used only inside the
+-- pool, so it is never marshalled and the packed type need not be.
+module main (inside)
+
+import root
+import root-rust
+
+newtype Pay = Int
+type Rust => Pay = "Pay"
+
+instance Packable Int Pay where
+  source Rust from "pay.rs" ("pay_pack" as pack, "pay_unpack" as unpack)
+
+source Rust from "pay.rs" ("mkp", "keyp")
+mkp :: Int -> Pay
+keyp :: Pay -> Int
+
+data Bx = Bx Pay Int | NoBox
+
+readBox :: Bx -> Int
+readBox b = match b
+  | (Bx q k) = keyp q + k
+  | NoBox = 0
+
+inside :: Int -> Int -> Int
+inside n k = readBox (? k > 0 = Bx (mkp n) k : NoBox)

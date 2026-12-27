@@ -196,6 +196,8 @@ data RustState = RustState
   , rsErrors :: [Text]
   , rsTypeHomes :: Map.Map TVar TypeHome
   -- ^ The declaring module and name of every declared type (GEN-4).
+  , rsPrivateData :: Map.Map TVar Text
+  -- ^ The path of each generated `data` type the pool keeps to itself (GEN-10).
   , rsPublic :: Map.Map TVar Text
   -- ^ The generated types this pool declares in their package's file, each
   -- with its path from the crate root (GEN-6).
@@ -278,6 +280,7 @@ instance Defaultable RustState where
       , rsErrors = []
       , rsTypeHomes = Map.empty
       , rsPublic = Map.empty
+      , rsPrivateData = Map.empty
       , rsPublicDecls = []
       , rsHandles = Set.empty
       , rsNeedsNode = False
@@ -376,23 +379,22 @@ rustTypeOf = f
           return . pretty $ expandMacro x (map render ts')
       | otherwise = return (pretty (nativeTypeName x))
 
-    -- A generated type declared in its package's file goes by its path from
-    -- the crate root (GEN-4); any other by the name given.
+    -- A generated type goes by its path from the crate root, in its package's
+    -- file (GEN-4) or in the pool's private module (GEN-10); any other by the
+    -- name given.
     publicOr :: TVar -> MDoc -> RustM MDoc
-    publicOr gv d = maybe d pretty . Map.lookup gv <$> CMS.gets rsPublic
+    publicOr gv d = maybe d pretty <$> generatedPath gv
+
+    generatedPath :: TVar -> RustM (Maybe Text)
+    generatedPath gv = CMS.gets (\s -> maybe (Map.lookup gv (rsPrivateData s)) Just (Map.lookup gv (rsPublic s)))
 
     -- A `data` type's name: a generated template in its package's file
     -- goes by its path, spelled at the given arguments; a generated
     -- template's instance named by its arguments is its own type.
     dataName gv x ps
       | T.any (== '$') x = do
-          public <- CMS.gets rsPublic
-          ddefs <- CMS.gets rsDataDefs
-          let rest = snd (T.breakOn "<" x)
-              x' = case Map.lookup gv public of
-                Just q -> q <> rest
-                Nothing | Map.member gv ddefs -> privateDataName gv <> rest
-                Nothing -> x
+          path <- generatedPath gv
+          let x' = maybe x (<> snd (T.breakOn "<" x)) path
           nominalTypeName x' ps
       | otherwise = do
           ddefs <- CMS.gets rsDataDefs
@@ -2038,7 +2040,8 @@ translate srcs es0 = do
   closureAsts <- computeClosureSchemas rustLang es
   logTemplates <- collectRenderedTemplates rustLang
   stageTable <- stageTableEntries
-  typeHomes <- MM.gets stateTypeHomes
+  -- The compiler's own `Try` has no module: its place is `_builtin` (GEN-4).
+  typeHomes <- MM.gets (Map.insert (TV "Try") (TypeHome ["_builtin"] "Try") . stateTypeHomes)
   -- Closures' captured and bound arguments are deserialized by their
   -- dispatch wrappers, not by any manifold, so their types are added.
   let poolTypes = concatMap (poolTypesWith serialAstToType) es <> map (unpackedAsTypeF . serialAstToType) (closureSerialASTs closureAsts)
@@ -2046,7 +2049,7 @@ translate srcs es0 = do
       named = dataNamesIn poolTypes
   (gdefs, gfails) <- genDefs rustLang (Set.fromList [g | (g, _, _, _) <- uses] <> named)
   (ddefs, dfails) <- dataDefs rustLang named
-  extras <- extraDefs rustLang (typeNamesIn poolTypes <> Set.fromList [g | (g, _, _, _) <- uses] <> named)
+  extras <- extraDefs rustLang typeHomes (typeNamesIn poolTypes <> Set.fromList [g | (g, _, _, _) <- uses] <> named)
   intrAsts <- inPoolSerialASTs rustLang es
   depRoots <- depNamespaces "rust"
   let poolAsts = concatMap allSerialASTs es <> intrAsts <> closureSerialASTs closureAsts
@@ -2300,7 +2303,7 @@ makeRustCode includeDocs0 closureAsts closureTable0 es = do
   planRustPublic es
   structDocs <- generateRustStructs closureAsts es
   enumDocs <- generateRustEnums es
-  variantDocs <- generateRustVariants closureAsts es
+  variantDocs <- generateRustVariants es
   triedDocs <- generateTried es
   -- Records' and `data` arms' conversion helpers, once both are planned.
   convHelpers <- CMS.gets rsConvHelpers
@@ -2560,17 +2563,18 @@ collectRustVariants = concatMap (runIdentity . foldWithSerialManifoldM fm)
 -- @data@ type in the pool. Ownership follows the same rule as records and
 -- enums: a user-mapped @data Rust => X = "..."@ writes its own type in
 -- sourced Rust and gets only the impls.
-generateRustVariants :: Map.Map Int ([SerialAST], [SerialAST], SerialAST) -> [SerialManifold] -> RustM [MDoc]
-generateRustVariants closureAsts es = do
+generateRustVariants :: [SerialManifold] -> RustM [MDoc]
+generateRustVariants es = do
   ddefs0 <- CMS.gets rsDataDefs
+  poolAsts <- CMS.gets rsPoolAsts
   -- A template some instance of which holds a function, or converts an
   -- arm's field, is marshalled at each instance, whose conversions are
   -- wired by name; any other once for every instance.
   let perInstance = Set.fromList ([gv | (FV gv _, _, arms) <- collectRustVariants es, any holdsFunR (concatMap snd arms)]
                       <> [gv | (gv, dd) <- Map.toList ddefs0, any holdsFunR (concatMap snd (ddArms dd))])
-                      <> convertingVariants closureAsts es
+                      <> convertingVariants poolAsts
   named <- mapM occurrence (collectRustVariants es)
-  wireArms <- variantWireArms rustTypeOf closureAsts es
+  wireArms <- variantWireArms rustTypeOf poolAsts
   -- Merged by rendered name: one declaration per name.
   instances <- concat <$> mapM (uncurry (merged perInstance wireArms)) (Map.toList (Map.fromListWith (flip (<>)) named))
   templates <- templateDecls perInstance
@@ -2588,7 +2592,7 @@ generateRustVariants closureAsts es = do
                 generics ps = RP.paramList (map (pretty . nativeParam) ps)
                 armDecl n c = pretty (render n <> "_" <> c) <> generics (armDataParams dd c)
                 decl n = RP.printRustVariant (n <> generics (nativeDataParams dd)) (armDecl n) (armDecl n) arms'
-            decls <- declareOrKeep gv decl (pretty (privateDataName gv))
+            decls <- declareOrKeep gv decl (pretty (tvarIdentifier gv))
             -- Marshalled once for every instance: two morloc types that are
             -- one Rust type are one instance.
             qname <- rustTypeOf (RecF (FV gv (CV (ddForm dd))) [TyA (VarF (FV (TV ("&" <> unTVar p)) (CV (nativeParam p)))) | p <- ddTypeParams dd])
@@ -2607,10 +2611,9 @@ generateRustVariants closureAsts es = do
       Right ((v, ps), arms) -> makeOne perInstance (Map.lookup name wireArms) (v, ps, arms)
       Left msg -> CMS.modify (\s -> s {rsErrors = msg : rsErrors s}) >> return []
 
-    -- A type holding a function gets impls only where it crosses: then each
-    -- arm field that does not write as it is held (a closure, a packed
-    -- value) crosses as its wire form, converted in the arm's marshalling
-    -- (GEN-14).
+    -- A type gets impls only where it crosses: then each arm field that does
+    -- not write as it is held (a closure, a packed value) crosses as its wire
+    -- form, converted in the arm's marshalling (GEN-14).
     makeOne perInstance wireArms (FV gv (CV cvText), ps, arms) = do
       userMapped <- rustUserMapsVariant gv cvText
       arms' <- mapM (\(n, ts) -> (,) n <$> mapM rustFieldType ts) arms
@@ -2636,7 +2639,7 @@ generateRustVariants closureAsts es = do
           let headName = T.takeWhile (/= '<') (render name)
           return $ \c -> pretty (headName <> "_" <> c) <> RP.paramList [d | p <- armDataParams dd c, Just d <- [lookup p args]]
         _ -> return (RP.armTypeName name)
-      let impls = [RP.printVariantImpls [] name armRef wired | not hasFun || isJust wireArms]
+      let impls = [RP.printVariantImpls [] name armRef wired | isJust wireArms]
       if userMapped
         then do
           -- A user-written arm is a tuple variant, one field per morloc
@@ -2644,7 +2647,7 @@ generateRustVariants closureAsts es = do
           fields <- mapM (\(c, ts) -> (,) c <$> mapM userField ts) arms
           CMS.modify $ \s -> s {rsUserArms = Map.insert (render name) fields (rsUserArms s)}
           let userWired = [(c, fs, mw) | ((c, fs), (_, _, mw)) <- zipSame fields wired]
-          return [RP.printUserVariantImpls name userWired | not hasFun || isJust wireArms]
+          return [RP.printUserVariantImpls name userWired | isJust wireArms]
         else if Map.member gv ddefs && T.any (== '$') cvText
           -- A template is marshalled once for every instance
           -- ('templateDecls') unless some instance holds a function.
@@ -2716,11 +2719,6 @@ holdsFunR t = case t of
   FunF _ _ -> True
   _ -> any holdsFunR (childrenOf t)
 
--- | The name a generated template no module file holds goes by in the
--- pool: its identifier, prefixed where it would hide a prelude type.
-privateDataName :: TVar -> Text
-privateDataName gv = let n = tvarIdentifier gv in if Set.member n rustPreludeTypes then "Mlc" <> n else n
-
 -- | Whether the user maps this @data@ type to a Rust type of their own, whose
 -- arms are tuple variants (RUST-4).
 rustUserMapsVariant :: TVar -> Text -> RustM Bool
@@ -2764,9 +2762,9 @@ generateRustEnums es = do
         Just entries -> any (\(_, body, _, _, _) -> bodyName body == Just cvText) entries
         Nothing -> False
 
--- | The declaration of a generated type: set aside for its package's file
--- under the type's own name when the type is declared there (GEN-6), else
--- returned for the pool under the given name.
+-- | The declaration of a generated type: set aside under the type's own name
+-- for its package's file (GEN-6) or for the pool's private module (GEN-10),
+-- else returned for the crate root under the given name.
 declareOrKeep :: TVar -> (MDoc -> MDoc) -> MDoc -> RustM [MDoc]
 declareOrKeep gv decl poolName = do
   public <- CMS.gets rsPublic
@@ -2775,7 +2773,14 @@ declareOrKeep gv decl poolName = do
     (True, Just h) -> do
       CMS.modify $ \s -> s {rsPublicDecls = rsPublicDecls s <> [(gv, decl (pretty (typeHomeName h)))]}
       return []
-    _ -> return [decl poolName]
+    _ -> maybe (return [decl poolName]) (\path -> [] <$ keepPrivate path decl) . Map.lookup gv =<< CMS.gets rsPrivateData
+
+-- | Set a declaration aside for the pool's private module, at its path from
+-- the crate root.
+keepPrivate :: Text -> (MDoc -> MDoc) -> RustM ()
+keepPrivate q decl =
+  let (path, leaf) = T.breakOnEnd "::" q
+   in CMS.modify $ \st -> st {rsPrivateDecls = rsPrivateDecls st <> [(fromMaybe path (T.stripSuffix "::" path), decl (pretty leaf))]}
 
 -- | Declare a generated record: in its package's file when it is public,
 -- else in the pool's private module (GEN-10), which 'privateModuleTree'
@@ -2785,14 +2790,11 @@ declareRecord gv decl = do
   public <- CMS.gets rsPublic
   names <- CMS.gets rsRecordNames
   let q = Map.findWithDefault (unTVar gv) gv names
-      (path, leaf) = T.breakOnEnd "::" q
   if Map.member gv public
-    then declareOrKeep gv decl (pretty leaf)
-    else do
-      CMS.modify $ \st -> st {rsPrivateDecls = rsPrivateDecls st <> [(fromMaybe path (T.stripSuffix "::" path), decl (pretty leaf))]}
-      return []
+    then declareOrKeep gv decl (pretty (snd (T.breakOnEnd "::" q)))
+    else [] <$ keepPrivate q decl
 
--- | The pool's private module tree, holding the generated records no
+-- | The pool's private module tree, holding the generated types no
 -- package's file holds (GEN-10).
 privateModuleTree :: RustM [MDoc]
 privateModuleTree = do
@@ -2959,8 +2961,8 @@ conversionHelpers cfg base fa = do
 -- one per declaring module (GEN-6), and give them their paths from the crate
 -- root (GEN-4). A type qualifies when its definition cannot depend on its
 -- uses: a record with no parameters whose uses all have the same fields, a
--- `data` type with no parameters. Any other generated type is declared at
--- the crate root under its pool-local name (GEN-10).
+-- `data` type with no parameters. Any other generated type is declared in
+-- the pool's private module (GEN-10).
 planRustPublic :: [SerialManifold] -> RustM ()
 planRustPublic es = do
   depRoots <- CMS.gets rsDepNamespaces
@@ -2986,7 +2988,7 @@ planRustPublic es = do
       usesParams gd = do
         tokens <- Set.fromList . concatMap (T.split (\c -> not (isAlphaNum c || c == '_')) . render) <$> mapM (rustTypeOf . snd) (gdFields gd)
         return (all ((`Set.member` tokens) . nativeParam) (nativeParams gd))
-      -- A private record named like a prelude type would hide it in its
+      -- A private type named like a prelude type would hide it in its
       -- module, so its name there is prefixed.
       privateLeaf n = if Set.member n rustPreludeTypes then "Mlc" <> n else n
       privateName gv = "crate::mlc_pool::" <> maybe ("_nohome::" <> privateLeaf (tvarIdentifier gv)) (\h -> render (rustModPath (typeHomePath h)) <> "::" <> privateLeaf (typeHomeName h)) (Map.lookup gv homes)
@@ -3037,29 +3039,39 @@ planRustPublic es = do
       clashing = Set.unions [os | os <- Map.elems owners, Set.size os > 1]
       unclashed :: Map.Map TVar x -> Map.Map TVar x
       unclashed = Map.filterWithKey (\gv _ -> Set.notMember gv clashing)
-      exRecs = unclashed exRecs0
-      exDatas = unclashed exDatas0
-      exVars = unclashed exVars0
-      exEnumCands = unclashed exEnums0
-      extraNames = Set.unions [Map.keysSet exRecs, Map.keysSet exDatas, Map.keysSet exVars, Map.keysSet exEnumCands]
+      candRecs = unclashed exRecs0
+      candDatas = unclashed exDatas0
+      candVars = unclashed exVars0
+      candEnums = unclashed exEnums0
+      extraNames = Set.unions [Map.keysSet candRecs, Map.keysSet candDatas, Map.keysSet candVars, Map.keysSet candEnums]
   let candidates = Map.filterWithKey (\gv gd -> nameOk gv && all (isIdentifier . nativeParam) (nativeParams gd)) recDefs
       nameAll pub = Map.mapWithKey (\gv _ -> if Set.member gv pub then maybe (privateName gv) qualifiedRustName (Map.lookup gv homes) else privateName gv) recDefs
       generated = Set.unions [Map.keysSet recDefs, Set.fromList [gv | (FV gv _, _, _) <- allVars], Set.fromList [gv | (FV gv _, _, _) <- allEnums], extraNames]
       placed =
         placeTypes (rustImportable (Map.keysSet depRoots) Set.empty Set.empty) generated . Map.fromList $
-          [(gv, map snd (gdFields gd)) | (gv, gd) <- Map.toList (candidates <> exRecs)]
+          [(gv, map snd (gdFields gd)) | (gv, gd) <- Map.toList (candidates <> candRecs)]
             <> [(gv, concatMap snd arms) | (FV gv _, _, arms) <- vars]
-            <> [(gv, concatMap snd arms) | (gv, arms) <- Map.toList exVars]
+            <> [(gv, concatMap snd arms) | (gv, arms) <- Map.toList candVars]
             <> [(gv, []) | (FV gv _, _, _) <- enums]
-            <> [(gv, []) | gv <- Map.keys exEnumCands]
-            <> [(gv, concatMap snd (ddArms dd)) | (gv, dd) <- Map.toList (ddefs <> exDatas), nameOk gv, all (isIdentifier . nativeParam) (nativeDataParams dd)]
+            <> [(gv, []) | gv <- Map.keys candEnums]
+            <> [(gv, concatMap snd (ddArms dd)) | (gv, dd) <- Map.toList (ddefs <> candDatas), nameOk gv, all (isIdentifier . nativeParam) (nativeDataParams dd)]
+      -- Only a placed type has a name to be written under.
+      exRecs = Map.restrictKeys candRecs placed
+      exDatas = Map.restrictKeys candDatas placed
+      exVars = Map.restrictKeys candVars placed
+      exEnumCands = Map.restrictKeys candEnums placed
       recPublic = Set.intersection placed (Map.keysSet candidates)
-      extraRecNames = Map.fromList [(gv, qualifiedRustName h) | gv <- Map.keys exRecs, Set.member gv placed, Just h <- [Map.lookup gv homes]]
+      extraRecNames = Map.fromList [(gv, qualifiedRustName h) | gv <- Map.keys exRecs, Just h <- [Map.lookup gv homes]]
   CMS.modify $ \s -> s {rsRecords = recDefs, rsRecordNames = nameAll recPublic <> extraRecNames}
   unnamed <- filterM (fmap not . usesParams) (Map.elems recDefs)
   let public = placed
+      -- The `data` types with one declaration for every use.
+      ownData =
+        Map.keysSet ddefs
+          <> Set.fromList [gv | (FV gv _, ps, _) <- allVars, null ps]
+          <> Set.fromList [gv | (FV gv (CV cv), _, _) <- allEnums, not (T.any (== '$') cv)]
       names = Map.fromList [(gv, qualifiedRustName h) | gv <- Set.toList public, Just h <- [Map.lookup gv homes]]
-      handles = Map.keysSet (Map.filter selfRef (recDefs <> Map.filterWithKey (\gv _ -> Set.member gv placed) exRecs))
+      handles = Map.keysSet (Map.filter selfRef (recDefs <> exRecs))
       badWords =
         [ (gv, c)
         | gv <- Set.toList (Set.union public (Map.keysSet recDefs)), Just h <- [Map.lookup gv homes]
@@ -3081,6 +3093,7 @@ planRustPublic es = do
 
   CMS.modify $ \s -> s
     { rsPublic = names
+    , rsPrivateData = Map.fromSet privateName (Set.difference ownData placed)
     , rsHandles = handles
     , rsErrors =
         [ "the generated Rust type for " <> unTVar (gdVar gd) <> " cannot be written: a parameter its declaration"
@@ -3130,13 +3143,13 @@ planRustPublic es = do
           | gv <- Set.toList eqLike ]
     }
   derives <- CMS.gets rsRecordDerives
-  -- The unused types placed in their packages' files are declared there
+  -- The unused types are declared in their packages' files
   -- alone, with no marshalling.
   let declareExtra :: TVar -> (MDoc -> MDoc) -> RustM ()
       declareExtra gv decl = case Map.lookup gv homes of
-        Just h | Set.member gv placed ->
+        Just h ->
           CMS.modify $ \s -> s {rsPublicDecls = rsPublicDecls s <> [(gv, decl (pretty (typeHomeName h)))]}
-        _ -> return ()
+        Nothing -> return ()
   forM_ (Map.toList exRecs) $ \(gv, gd) -> do
     fields <- mapM (\(k, t) -> (,) (RP.rustFieldIdent k) <$> rustFieldType t) (gdFields gd)
     let params = map (pretty . nativeParam) (nativeParams gd)
@@ -3147,11 +3160,11 @@ planRustPublic es = do
     let generics ps = RP.paramList (map (pretty . nativeParam) ps)
         armDecl n c = pretty (render n <> "_" <> c) <> generics (armDataParams dd c)
         decl n = RP.printRustVariant (n <> generics (nativeDataParams dd)) (armDecl n) (armDecl n) arms'
-    when (Set.member gv placed && any (not . null . snd) arms') $ CMS.modify $ \s -> s {rsNeedsNode = True}
+    when (any (not . null . snd) arms') $ CMS.modify $ \s -> s {rsNeedsNode = True}
     declareExtra gv decl
   forM_ (Map.toList exVars) $ \(gv, arms) -> do
     arms' <- mapM (\(c, ts) -> (,) c <$> mapM rustFieldType ts) arms
-    when (Set.member gv placed && any (not . null . snd) arms') $ CMS.modify $ \s -> s {rsNeedsNode = True}
+    when (any (not . null . snd) arms') $ CMS.modify $ \s -> s {rsNeedsNode = True}
     declareExtra gv (\n -> RP.printRustVariant n (RP.armTypeName n) (RP.armTypeName n) arms')
   forM_ (Map.toList exEnumCands) $ \(gv, ctors) ->
     declareExtra gv (\n -> RP.printRustEnum n ctors)

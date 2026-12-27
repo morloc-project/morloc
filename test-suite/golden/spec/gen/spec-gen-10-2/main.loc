@@ -1,0 +1,37 @@
+-- GEN-10: `data` types named like types of Rust's prelude and traits are kept
+-- in the pool's private module, where they hide nothing the generated code
+-- names. They are matched, held in a record, compared and sent to Python and
+-- back.
+module main (sines, unbox, held, sent)
+
+import root-rust
+import root-py
+
+data Fn = Sin | Cos
+data Box = Box Int Str | NoBox
+data Option a = Some a | None
+
+record Crate where
+  box :: Box
+  fn :: Fn
+  opt :: ?Int
+
+source Rust from "s.rs" ("idn")
+idn :: a -> a
+
+source Py from "s.py" ("pyid")
+pyid :: a -> a
+
+sines :: [Fn] -> Int
+sines fs = length (filter (\f -> f == Sin) (idn fs))
+
+unbox :: Box -> Int
+unbox b = match (idn b)
+  | (Box n _) = n
+  | NoBox = 0
+
+held :: Int -> Crate
+held n = idn {box = Box n "x", fn = Cos, opt = n}
+
+sent :: Int -> Option Box
+sent n = idn (pyid (idn (Some (Box n "y"))))
