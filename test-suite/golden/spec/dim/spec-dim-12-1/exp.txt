@@ -1,0 +1,43 @@
+plain {"bases":[1,2],"quals":[3,4]}
+1
+plain {"bases":[1,2],"quals":[3]}
+Error: dimension mismatch in 'plain': n is 2 from the length of argument #0.bases, but the length of argument #0.quals is 1
+list [{"bases":[1,2],"quals":[3,4]},{"bases":[],"quals":[]},{"bases":[1],"quals":[3]}]
+1
+list [{"bases":[1,2],"quals":[3,4]},{"bases":[1],"quals":[]}]
+Error: dimension mismatch in 'list': n is 1 from the length of argument #0[1].bases, but the length of argument #0[1].quals is 0
+nested [{"name":"a","seq":null},{"name":"b","seq":{"bases":[1],"quals":[3]}}]
+1
+nested [{"name":"a","seq":null},{"name":"b","seq":{"bases":[1],"quals":[3,4]}}]
+Error: dimension mismatch in 'nested': n is 1 from the length of argument #0[1].seq.bases, but the length of argument #0[1].seq.quals is 2
+held {"xs":[1],"ys":[1],"tag":{"bases":[1,2],"quals":[3,4]}}
+1
+held {"xs":[1],"ys":[1],"tag":{"bases":[1,2],"quals":[3]}}
+Error: dimension mismatch in 'held': n is 2 from the length of argument #0.tag.bases, but the length of argument #0.tag.quals is 1
+held {"xs":[1],"ys":[],"tag":{"bases":[1,2],"quals":[3,4]}}
+Error: dimension mismatch in 'held': n is 1 from the length of argument #0.xs, but the length of argument #0.ys is 0
+two {"a":[1],"b":[1,2],"c":[1,2,3]}
+1
+two {"a":[1],"b":[1,2],"c":[1,2]}
+Error: dimension mismatch in 'two': the length of argument #0.c is 2, but its type requires n + m = 3, with n = 1 (the length of argument #0.a), m = 2 (the length of argument #0.b)
+variant [{"Both":[[1],[2]]},{"Lone":[[1,2]]},{"Both":[[1,2],[3,4]]}]
+1
+variant [{"Both":[[1],[2]]},{"Both":[[1,2],[3]]}]
+Error: dimension mismatch in 'variant': n is 2 from the length of argument #0[1].Both.0, but the length of argument #0[1].Both.1 is 1
+wrapped [[1],[2]]
+1
+wrapped [[1],[]]
+Error: dimension mismatch in 'wrapped': n is 1 from the length of argument #0.0, but the length of argument #0.1 is 0
+header [[2,2],[1,2,3,4]]
+1
+header [[2,2],[1,2,3]]
+Error: dimension mismatch in 'header': the length of argument #0.1 is 3, but its type requires r * c = 4, with r = 2 (the value of r in the Grid header of argument #0), c = 2 (the value of c in the Grid header of argument #0)
+outer [1,2] {"xs":[1],"ys":[1],"tag":[5,6]}
+1
+outer [1,2] {"xs":[1],"ys":[1],"tag":[5]}
+Error: dimension mismatch in 'outer': n is 2 from the length of argument #0, but the length of argument #1.tag is 1
+outer [1,2] {"xs":[1],"ys":[],"tag":[5,6]}
+Error: dimension mismatch in 'outer': n is 1 from the length of argument #1.xs, but the length of argument #1.ys is 0
+tree {"leaf":[1],"kids":[{"leaf":[1,2],"kids":[]}]}
+1
+In 'f': the dimensions of Tree _ cannot be checked: the type is recursive, so a length or header value inside it lies at no fixed depth

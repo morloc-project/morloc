@@ -71,6 +71,46 @@ pub struct Dims {
     vars: Vec<String>,
     bind: Vec<Bind>,
     conds: Vec<Cond>,
+    /// Relations each value found at a path must meet alone.
+    each: Vec<Each>,
+}
+
+struct Each {
+    arg: usize,
+    path: Vec<Step>,
+    dims: Dims,
+}
+
+/// The value of an argument that a contract is checked on: the indices that
+/// reach it, and the argument's own first field on the way.
+struct Within<'a> {
+    at: &'a str,
+    field: Option<&'a str>,
+}
+
+fn parse_path(v: Option<&serde_json::Value>) -> Option<Vec<Step>> {
+    v?.as_array()?
+        .iter()
+        .map(|s| match s.as_str()? {
+            "*" => Some(Step::Each),
+            "?" => Some(Step::Some),
+            s => {
+                let k = s.get(1..)?.parse().ok()?;
+                match s.get(..1)? {
+                    "f" => Some(Step::Field(k)),
+                    "a" => Some(Step::Arm(k)),
+                    _ => None,
+                }
+            }
+        })
+        .collect()
+}
+
+fn first_field<'a>(path: &[Step], schema: &'a Schema) -> Option<&'a str> {
+    match (path.first(), schema.serial_type) {
+        (Some(Step::Field(k)), SerialType::Map) => schema.keys.get(*k).map(String::as_str),
+        _ => None,
+    }
 }
 
 impl Dims {
@@ -89,18 +129,7 @@ impl Dims {
         let mut bind = Vec::new();
         for b in v.get("bind").and_then(|x| x.as_array()).ok_or_else(bad)? {
             let num = |k: &str| b.get(k).and_then(|x| x.as_u64()).map(|x| x as usize).ok_or_else(bad);
-            let mut path = Vec::new();
-            for s in b.get("path").and_then(|x| x.as_array()).ok_or_else(bad)? {
-                path.push(match s.as_str().ok_or_else(bad)? {
-                    "*" => Step::Each,
-                    "?" => Step::Some,
-                    s => match (s.get(..1), s.get(1..).and_then(|k| k.parse().ok())) {
-                        (Some("f"), Some(k)) => Step::Field(k),
-                        (Some("a"), Some(k)) => Step::Arm(k),
-                        _ => return Err(bad()),
-                    },
-                });
-            }
+            let path = parse_path(b.get("path")).ok_or_else(bad)?;
             let var = num("var")?;
             if var >= vars.len() {
                 return Err(bad());
@@ -149,7 +178,17 @@ impl Dims {
             conds.push(Cond { expr, text, len, multiple, root });
         }
         let name = v.get("name").and_then(|x| x.as_str()).unwrap_or(cmd).to_string();
-        Ok(Dims { name, vars, bind, conds })
+        let mut each = Vec::new();
+        if let Some(x) = v.get("each") {
+            for e in x.as_array().ok_or_else(bad)? {
+                each.push(Each {
+                    arg: e.get("arg").and_then(|x| x.as_u64()).ok_or_else(bad)? as usize,
+                    path: parse_path(e.get("path")).ok_or_else(bad)?,
+                    dims: Dims::parse(e, cmd)?,
+                });
+            }
+        }
+        Ok(Dims { name, vars, bind, conds, each })
     }
 
     /// A variable as the signature writes it; one a length expression
@@ -161,7 +200,7 @@ impl Dims {
 
     /// The arguments the relations read.
     pub fn args(&self) -> impl Iterator<Item = usize> + '_ {
-        self.bind.iter().map(|b| b.arg)
+        self.bind.iter().map(|b| b.arg).chain(self.each.iter().map(|e| e.arg))
     }
 
     /// Check the relations on the decoded arguments: `args[i]` is
@@ -175,20 +214,73 @@ impl Dims {
         label: Label,
         resolve: Resolve,
     ) -> Result<(), DimsError> {
+        self.check_in(args, None, label, resolve)?;
+        for e in &self.each {
+            let Some(Some((ptr, schema))) = args.get(e.arg) else {
+                return Err(self.not_decoded(e.arg));
+            };
+            let field = first_field(&e.path, schema);
+            let mut holds = true;
+            visit(*ptr, schema, &e.path, At::Unsaid, resolve, &mut |p, s, _| {
+                holds = holds && e.dims.plainly_holds(p, s, resolve)?;
+                Ok(())
+            })?;
+            if holds {
+                continue;
+            }
+            visit(*ptr, schema, &e.path, At::Said(String::new()), resolve, &mut |p, s, at| {
+                let mut own = vec![None; e.arg + 1];
+                own[e.arg] = Some((p, s));
+                e.dims.check_in(&own, Some(Within { at: &at.text(), field }), label, resolve)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn not_decoded(&self, arg: usize) -> DimsError {
+        DimsError::Internal(format!("internal error: argument #{} of '{}' was not decoded", arg, self.name))
+    }
+
+    /// Whether the relations are only shared values and hold in the value at
+    /// `ptr`; `false` leaves the answer to `check_in`.
+    unsafe fn plainly_holds(&self, ptr: *const u8, schema: &Schema, resolve: Resolve) -> Result<bool, DimsError> {
+        if !self.conds.is_empty() {
+            return Ok(false);
+        }
+        let mut found: Vec<Option<i128>> = vec![None; self.vars.len()];
+        let mut same = true;
+        for b in &self.bind {
+            visit(ptr, schema, &b.path, At::Unsaid, resolve, &mut |p, s, _| {
+                let v = leaf(p, s, b.value, resolve)?;
+                same &= *found[b.var].get_or_insert(v) == v;
+                Ok(())
+            })?;
+        }
+        Ok(same)
+    }
+
+    unsafe fn check_in(
+        &self,
+        args: &[Option<(*const u8, &Schema)>],
+        within: Option<Within>,
+        label: Label,
+        resolve: Resolve,
+    ) -> Result<(), DimsError> {
         let mut found: Vec<Option<(i128, String)>> = vec![None; self.vars.len()];
         for b in &self.bind {
             let Some(Some((ptr, schema))) = args.get(b.arg) else {
-                return Err(DimsError::Internal(format!(
-                    "internal error: argument #{} of '{}' was not decoded",
-                    b.arg, self.name
-                )));
+                return Err(self.not_decoded(b.arg));
             };
             let mut out = Vec::new();
-            read(*ptr, schema, &b.path, b.value, String::new(), resolve, &mut out)?;
-            let field = match (b.path.first(), schema.serial_type) {
-                (Some(Step::Field(k)), SerialType::Map) => schema.keys.get(*k).map(String::as_str),
+            let start = within.as_ref().map_or("", |w| w.at);
+            visit(*ptr, schema, &b.path, At::Said(start.to_string()), resolve, &mut |p, s, at| {
+                out.push((leaf(p, s, b.value, resolve)?, at.text()));
+                Ok(())
+            })?;
+            let field = within.as_ref().and_then(|w| w.field).or_else(|| match start {
+                "" => first_field(&b.path, schema),
                 _ => None,
-            };
+            });
             for (v, at) in out {
                 let (what, at) = match &b.header {
                     Some((desc, depth)) => {
@@ -787,33 +879,57 @@ fn eval(expr: &[String], found: &[Option<(i128, String)>]) -> Eval {
     }
 }
 
-/// The lengths or integer values at `path` from the value at `ptr`, each
-/// with the indices that reach it.
-unsafe fn read(
-    ptr: *const u8,
-    s: &Schema,
-    path: &[Step],
-    value: bool,
-    at: String,
-    resolve: Resolve,
-    out: &mut Vec<(i128, String)>,
-) -> Result<(), DimsError> {
-    let mismatch = || DimsError::Internal("internal error: a dims path does not match its argument's schema".into());
+/// Where a value was found, as an error says it, or nothing where no error
+/// will.
+enum At {
+    Said(String),
+    Unsaid,
+}
+
+impl At {
+    fn then(&self, more: impl Fn(&str) -> String) -> At {
+        match self {
+            At::Said(s) => At::Said(more(s)),
+            At::Unsaid => At::Unsaid,
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            At::Said(s) => s.clone(),
+            At::Unsaid => String::new(),
+        }
+    }
+}
+
+/// The length, row count or integer that the value at `ptr` is read for.
+unsafe fn leaf(ptr: *const u8, s: &Schema, value: bool, resolve: Resolve) -> Result<i128, DimsError> {
+    if value {
+        return int_value(ptr, s, resolve);
+    }
+    if s.serial_type == SerialType::Table {
+        if std::ptr::read_unaligned(ptr as *const u32) != TABLE_MAGIC {
+            return Err(DimsError::Internal("internal error: a table argument is not an Arrow block".into()));
+        }
+        return Ok(std::ptr::read_unaligned(ptr.add(TABLE_ROWS_AT) as *const u64) as i128);
+    }
+    if s.serial_type != SerialType::Array {
+        return Err(mismatch());
+    }
+    Ok(std::ptr::read_unaligned(ptr as *const Array).size as i128)
+}
+
+fn mismatch() -> DimsError {
+    DimsError::Internal("internal error: a dims path does not match its argument's schema".into())
+}
+
+type Visit<'a> = &'a mut dyn FnMut(*const u8, &Schema, &At) -> Result<(), DimsError>;
+
+/// Call `f` on each value at `path` from the value at `ptr`, with the
+/// indices that reach it.
+unsafe fn visit(ptr: *const u8, s: &Schema, path: &[Step], at: At, resolve: Resolve, f: Visit) -> Result<(), DimsError> {
     match path.split_first() {
-        None if value => out.push((int_value(ptr, s, resolve)?, at)),
-        None if s.serial_type == SerialType::Table => {
-            if std::ptr::read_unaligned(ptr as *const u32) != TABLE_MAGIC {
-                return Err(DimsError::Internal("internal error: a table argument is not an Arrow block".into()));
-            }
-            out.push((std::ptr::read_unaligned(ptr.add(TABLE_ROWS_AT) as *const u64) as i128, at));
-        }
-        None => {
-            if s.serial_type != SerialType::Array {
-                return Err(mismatch());
-            }
-            let a = std::ptr::read_unaligned(ptr as *const Array);
-            out.push((a.size as i128, at));
-        }
+        None => f(ptr, s, &at)?,
         Some((Step::Each, rest)) => {
             if s.serial_type != SerialType::Array || s.parameters.is_empty() {
                 return Err(mismatch());
@@ -825,21 +941,21 @@ unsafe fn read(
             let base = resolve(a.data).map_err(DimsError::Internal)?;
             let e = &s.parameters[0];
             for i in 0..a.size {
-                read(base.add(i * e.width), e, rest, value, format!("{}[{}]", at, i), resolve, out)?;
+                visit(base.add(i * e.width), e, rest, at.then(|x| format!("{}[{}]", x, i)), resolve, f)?;
             }
         }
         Some((Step::Field(k), rest)) => {
             if !matches!(s.serial_type, SerialType::Tuple | SerialType::Map) {
                 return Err(mismatch());
             }
-            let (Some(off), Some(f)) = (s.offsets.get(*k), s.parameters.get(*k)) else {
+            let (Some(off), Some(field)) = (s.offsets.get(*k), s.parameters.get(*k)) else {
                 return Err(mismatch());
             };
-            let field = match s.keys.get(*k) {
-                Some(key) => format!("{}.{}", at, key),
-                None => format!("{}.{}", at, k),
-            };
-            read(ptr.add(*off), f, rest, value, field, resolve, out)?;
+            let at = at.then(|x| match s.keys.get(*k) {
+                Some(key) => format!("{}.{}", x, key),
+                None => format!("{}.{}", x, k),
+            });
+            visit(ptr.add(*off), field, rest, at, resolve, f)?;
         }
         Some((Step::Some, rest)) => {
             if s.serial_type != SerialType::Optional || s.parameters.is_empty() {
@@ -847,7 +963,7 @@ unsafe fn read(
             }
             let rel = std::ptr::read_unaligned(ptr as *const RelPtr);
             if rel != RELNULL {
-                read(resolve(rel).map_err(DimsError::Internal)?, &s.parameters[0], rest, value, at, resolve, out)?;
+                visit(resolve(rel).map_err(DimsError::Internal)?, &s.parameters[0], rest, at, resolve, f)?;
             }
         }
         Some((Step::Arm(k), rest)) => {
@@ -856,7 +972,7 @@ unsafe fn read(
             };
             if std::ptr::read(ptr) as usize == *k {
                 let fields = resolve(crate::slots::variant_payload(ptr)).map_err(DimsError::Internal)?;
-                read(fields, arm, rest, value, format!("{}.{}", at, key), resolve, out)?;
+                visit(fields, arm, rest, at.then(|x| format!("{}.{}", x, key)), resolve, f)?;
             }
         }
     }
@@ -1006,7 +1122,7 @@ mod tests {
 
     fn answer(known: &[i128], missing: usize, conds: Vec<Cond>) -> Result<(), String> {
         let vars = (0..known.len() + missing).map(|i| format!("x{i}")).collect();
-        let d = Dims { name: "f".into(), vars, bind: Vec::new(), conds };
+        let d = Dims { name: "f".into(), vars, bind: Vec::new(), conds, each: Vec::new() };
         let mut found: Vec<_> = known.iter().map(|v| Some((*v, String::new()))).collect();
         found.resize(known.len() + missing, None);
         d.fit(&mut found).map_err(|e| e.to_string())
@@ -1141,7 +1257,7 @@ mod tests {
             let within = |conds: &[Cond], top: i128| (0..top).any(|n| (0..top).any(|m| met(conds, n, m)));
             let some = within(&conds, 40);
             let show = format!("{:?} {:?}", known, conds.iter().map(|c| (&c.text, c.len, c.multiple)).collect::<Vec<_>>());
-            let d = Dims { name: "f".into(), vars: ["k", "l", "n", "m"].map(String::from).into(), bind: Vec::new(), conds };
+            let d = Dims { name: "f".into(), vars: ["k", "l", "n", "m"].map(String::from).into(), bind: Vec::new(), conds, each: Vec::new() };
             let mut found: Vec<_> = known.iter().map(|v| Some((*v, String::new()))).chain([None, None]).collect();
             match d.fit(&mut found) {
                 Ok(()) => {
@@ -1205,6 +1321,33 @@ mod tests {
         assert!(e.contains("the length of #0[1] is 1"), "{e}");
         let empty = Array { size: 0, data: RELNULL };
         assert!(run(&d, &[(&empty as *const Array as *const u8, &s)]).is_ok());
+    }
+
+    #[test]
+    fn each_value_meets_its_own_contract() {
+        // f :: [(Vector n I8, Vector n I8)] -> Int, with an n for each pair
+        let shared = r#""vars":["n"],"bind":[{"var":0,"arg":0,"path":["f0"],"of":"length"},{"var":0,"arg":0,"path":["f1"],"of":"length"}]"#;
+        let own = |conds: &str| {
+            dims(&format!(r#"{{"vars":[],"bind":[],"conds":[],"each":[{{"arg":0,"path":["*"],{shared},"conds":{conds}}}]}}"#))
+        };
+        let s = parse_schema("at2ai8ai8").unwrap();
+        let (one, _k1) = array(&[1]);
+        let (two, _k2) = array(&[1, 2]);
+        let check = |d: &Dims, rows: &[[&Array; 2]]| {
+            let flat: Vec<[Array; 2]> =
+                rows.iter().map(|r| r.map(|a| Array { size: a.size, data: a.data })).collect();
+            let outer = Array { size: flat.len(), data: flat.as_ptr() as RelPtr };
+            run(d, &[(&outer as *const Array as *const u8, &s)])
+        };
+        let d = own("[]");
+        assert_eq!(d.args().collect::<Vec<_>>(), [0]);
+        assert!(check(&d, &[[&one, &one], [&two, &two]]).is_ok());
+        let e = check(&d, &[[&one, &one], [&two, &one]]).unwrap_err();
+        assert!(e.contains("n is 2 from the length of #0[1].0, but the length of #0[1].1 is 1"), "{e}");
+        let d = own(r#"[{"expr":["v0","2","-"],"text":"n - 2"}]"#);
+        assert!(check(&d, &[[&two, &two]]).is_ok());
+        let e = check(&d, &[[&two, &two], [&one, &one]]).unwrap_err();
+        assert!(e.contains("n = 1 (the length of #0[1].0)"), "{e}");
     }
 
     #[test]

@@ -100,6 +100,9 @@ module Morloc.Typecheck.Internal
   , recheckDeferred
   , settleDeferred
   , forgetOmitted
+  , openLengths
+  , holdsOmitted
+  , Side (..)
   , openRigidGamma
   , openVars
   , natDeferred
@@ -870,6 +873,46 @@ forgetOmitted g = case gammaOmitted g of
       | FunU ts r <- t = FunU ts (go vs r)
       | otherwise = mapTypeUChildren (go vs) t
 
+-- | Whether a type holds a length that stands for an omitted one.
+holdsOmitted :: Gamma -> TypeU -> Bool
+holdsOmitted g t = forgetOmitted g (apply g t) /= apply g t
+
+-- | Whether a type holds an omitted length.
+holdsNatVoid :: TypeU -> Bool
+holdsNatVoid t = t == NatVoidU || any holdsNatVoid (typeUChildren t)
+
+-- | Which side of a relation a type is on: that of a value in hand, or that
+-- of one being built.
+data Side = Given | Built
+  deriving (Eq)
+
+-- | A record, newtype or `data` type with each length it omits given one
+-- name, which all its fields share (DIM-12). The length of a given value is
+-- observed; that of one being built is solved from its parts.
+openLengths :: Side -> Scope -> TypeU -> Gamma -> (Gamma, TypeU)
+openLengths side scope t g0 = case t of
+  _ | isNothing (gammaOmitted g0) -> (g0, t)
+  AppU h@(VarU v) args
+    | any omits args, nominal v -> second (AppU h) (mapAccumL open g0 args)
+  NamU _ v ps@(_ : _) _
+    | any omits ps
+    , (g1, ps') <- mapAccumL open g0 ps
+    , Just t'@NamU{} <- TE.expandWireParent scope (AppU (VarU v) ps') -> (g1, t')
+  _ -> (g0, t)
+  where
+    nominal v = case Map.lookup v scope of
+      Just ((_, _, _, _, k) : _) -> k `elem` [TypedefNewtype, TypedefEnum]
+      _ -> False
+    omits x = isNatExpr x && holdsNatVoid x
+    open g x
+      | not (omits x) = (g, x)
+      | side == Given =
+          let (g1, v) = tvarname g "_@omitted"
+           in ( g1 { gammaObserved = Set.insert v (gammaObserved g1)
+                   , gammaOmitted = Set.insert v <$> gammaOmitted g1 }
+              , NatVarU v )
+      | otherwise = NatVarU <$> tvarname g "_@length"
+
 -- | Bind an effect-row tail variable to an effect set in 'gammaEffSubs'.
 -- Mirrors nat-variable solving (occurs-check, then insert). The set is
 -- reduced through the current gamma first so we never store a stale or
@@ -1622,6 +1665,11 @@ subtype scope t1@(AppU v1 vs1) t2@(AppU v2 vs2) g
 -- anonymous forms (the generic Record and a closed row bridged to Rec) match
 -- any record with the same fields in the same order. An object is a native
 -- class, not a record, so no anonymous form matches it.
+subtype scope t1 t2@NamU{} g
+  | NamU{} <- t1
+  , (g1, t1') <- openLengths Given scope t1 g
+  , (g2, t2') <- openLengths Built scope t2 g1
+  , t1' /= t1 || t2' /= t2 = subtype scope t1' t2' g2
 subtype scope t1@(NamU k1 v1 ps1 rs1) t2@(NamU k2 v2 ps2 rs2) g
   | v1 == BT.record || v2 == BT.record, null rs1, null rs2 = return g
   | isAnonymousRecord v1 || isAnonymousRecord v2
@@ -1728,6 +1776,10 @@ subtype scope a (ForallU v b) g = subtype scope a b (g +> VarG v) >>= cut (VarG 
 -- solves (DIM-5). Outside inference types are only matched, and codegen
 -- erases lengths to NatVoidU, so there it matches any length.
 subtype _ t NatVoidU g | isNatExpr t = return g
+-- A length computed from an omitted one is omitted.
+subtype scope t1 t2 g
+  | isNatExpr t1, t1 /= NatVoidU, holdsNatVoid t1 = subtype scope NatVoidU t2 g
+  | isNatExpr t2, holdsNatVoid t2 = subtype scope t1 NatVoidU g
 subtype scope NatVoidU t g
   | isNatExpr t || isSize t = case gammaOmitted g of
       Nothing -> return g
@@ -2382,7 +2434,7 @@ instantiate _ ta tb _ = subtypeError ta tb "Unexpected types"
 -- invariant fields -- @Int@ fills a @?Int@ field, not the reverse, and a
 -- polymorphic field value must meet the declared type on the right.
 instantiateRecord :: Scope -> Bool -> TypeU -> TypeU -> Gamma -> Either MDoc Gamma
-instantiateRecord scope namedOnLeft ta@(NamU _ _ _ rs1) tb@(ExistU v _ (rs2@(_ : _), rc)) g1 = do
+instantiateRecord scope namedOnLeft ta@(NamU _ _ _ rs0) tb@(ExistU v _ (rs2@(_ : _), rc)) g0 = do
   let keyset1 = Set.fromList $ map fst rs1
       keyset2 = Set.fromList $ map fst rs2
   _ <- case rc of
@@ -2423,6 +2475,11 @@ instantiateRecord scope namedOnLeft ta@(NamU _ _ _ rs1) tb@(ExistU v _ (rs2@(_ :
   solveExist v ta g3 >>= maybe (subtypeError ta tb "Error in NamU with existential keys") return
   where
     (lhs, rhs) = if namedOnLeft then (ta, tb) else (tb, ta)
+    -- Open keys come from a selector, which reads a value in hand.
+    (g1, opened) = openLengths (if namedOnLeft || rc == Open then Given else Built) scope ta g0
+    rs1 = case opened of
+      NamU _ _ _ rs -> rs
+      _ -> rs0
     -- a named field against the existential's field, in the relation's
     -- own direction
     fieldSub nt et

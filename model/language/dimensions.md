@@ -247,3 +247,30 @@ number and each bound is absent, a literal, or a name bound to one. A slice
 with no start or stop and a step of 1 or -1 keeps `n`. Any other slice omits
 its length (DIM-4, DIM-5). A slice of any other container omits every
 leading Nat argument.
+
+### DIM-12 A length a type omits is one length, shared by its fields
+Intent: ruled 2026-12-28
+Tests: spec-dim-12-1, spec-dim-12-2, spec-dim-12-3, spec-dim-12-4, spec-dim-12-5, spec-dim-12-6, spec-dim-12-7, spec-dim-12-8, spec-dim-12-9, spec-dim-12-10, spec-dim-12-11, spec-dim-12-12, spec-dim-12-13, spec-dim-12-14, spec-dim-12-15, spec-dim-12-16, spec-dim-12-17, spec-dim-12-18, spec-dim-12-19, spec-dim-12-20, spec-dim-12-21, spec-dim-12-22, spec-dim-12-23, spec-dim-12-24, spec-dim-12-25, spec-dim-12-26, spec-dim-12-27, spec-dim-12-28, spec-dim-12-29, spec-dim-12-30, spec-dim-12-31
+Code: deviates (issues/kinds-dimensions.md)
+
+Each value of a record, newtype or `data` type that omits a Nat argument
+(DIM-4) has one value for it, which nothing states. With `record Reads (n ::
+Nat) where bases :: Vector n Int; quals :: Vector n Int`, the two fields of
+any `Reads` are equally long, and two values of `[Reads]` may differ. The
+lengths are checked where the value is built, so a `Reads` may be given for a
+`Reads n`:
+
+- A literal, constructor or wrap is checked as one that states the length
+  would be. Its parts must have lengths known to agree, so two values of type
+  `Vector Int` do not build a `Reads` (DIM-5).
+- A setter keeps the length of its receiver.
+- Each such value in a command's input is checked when the command is called
+  (DIM-3), alone. A command whose input holds one inside itself, with
+  lengths to check, is refused when it is built.
+
+Reading two fields of a `Reads` gives two omitted lengths (DIM-5); a function
+of a `Reads n` relates them. A transparent alias has no value of its own, so
+each length it omits is separate.
+
+Why: a type that relates its fields would otherwise hold values its own
+declaration excludes, and every use would have to check them again.

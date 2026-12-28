@@ -143,20 +143,17 @@
   POLY-7 body check (Frontend/Typecheck.hs checkRigidNats) reports an
   undecided group at the innermost term holding any of its conditions,
   not one that is undecided; a solved inferred variable records no term.
-- [reproduced, 2026-11-28] Gap in DIM-4: an omitted Nat argument of a
-  record erases the constraint its fields share. With `record BaseQual (n
-  :: Nat) where bases :: Vector n U8; quals :: Vector n U8`, `BaseQual n`
-  is checked statically and at command entry, but at `BaseQual` (shown as
-  `BaseQual _`) each field's length is unknown on its own: `vecNo ::
-  Vector 3 U8 -> Vector 1 U8 -> BaseQual; vecNo a b = {bases = a, quals =
-  b}` typechecks, and a command `noN :: BaseQual -> Int` accepts
-  `{"bases":[65,67,71],"quals":[40]}` (no dims contract: DimContract.hs
-  lengthOf binds only a Nat variable or expression, not `_`). Open
-  ruling: one unknown per occurrence of the type, shared by its fields
-  and checked at run time (DIM-3), or none. biolib's `SeqRead` relies on
-  the first.
-  Unsound as it stands: `BaseQual` flows into `g :: BaseQual n -> Int`,
-  whose body may equate the lengths of the two fields.
+- [reproduced, 2026-12-28] Violates DIM-12 and DIM-3: a value that omits a
+  length its fields share is checked in a command's input only. With `record
+  Reads (n :: Nat) where bases :: Vector n Int; quals :: Vector n Int` and
+  `size :: Reads n -> Int`, a `Reads` that `@load` reads from a file holding
+  `{"bases":[1,2,3],"quals":[1]}` reaches `size`, and so does one a sourced
+  `bad :: Int -> Reads` returns. No schema carries the relation, so no
+  decoder can check it (a stated length is checked: the schema holds it). The
+  first is the data level, where a check always runs; the second is the code
+  level. The per-value contract of a command (DimContract.hs `Occurs`,
+  morloc-runtime-types dims.rs `Each`) could be given to each `@load`,
+  `@read`, `@parse` and stream element.
 - [reproduced, 2026-12-28] Gap in DIM-5: an omitted argument of another kind
   still flows into a stated one. With `want :: Table n {a = Int, b = Str} ->
   Int`, `f :: Table -> Int; f t = want t` typechecks, and with `newtype Tag

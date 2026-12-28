@@ -55,6 +55,7 @@ specTests =
     , localOption (mkTimeout 2000000) dim5Tests
     , localOption (mkTimeout 2000000) dim7Tests
     , localOption (mkTimeout 2000000) dim11Tests
+    , localOption (mkTimeout 2000000) dim12Tests
     , localOption (mkTimeout 2000000) cls5Tests
     , localOption (mkTimeout 2000000) cls16Tests
     , gen14Tests

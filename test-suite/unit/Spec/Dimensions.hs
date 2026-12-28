@@ -7,6 +7,7 @@ module Spec.Dimensions
   , dim5Tests
   , dim7Tests
   , dim11Tests
+  , dim12Tests
   ) where
 
 import Morloc.Frontend.Namespace
@@ -2092,5 +2093,825 @@ dim11Tests =
         map :: (a -> b) -> [a] -> [b]
         f :: [IFile [Int]] -> [[Int]]
         f hs = map (.[0:2]) hs
+        |]
+    ]
+
+dim12Tests :: TestTree
+dim12Tests =
+  testGroup
+    "DIM-12"
+    [ rejectUser
+        "spec-dim-12-2"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> BQ
+        f a b = {bases = a, quals = b}
+        |]
+    , rejectUser
+        "spec-dim-12-3"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector n Int -> Vector m Int -> BQ
+        f a b = {bases = a, quals = b}
+        |]
+    , rejectUser
+        "spec-dim-12-4"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector Int -> Vector Int -> BQ
+        f a b = {bases = a, quals = b}
+        |]
+    , rejectUser
+        "spec-dim-12-5"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Int -> BQ
+        f x = {bases = [1,2,3], quals = [4]}
+        |]
+    , rejectUser
+        "spec-dim-12-6"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> BQ
+        f a b = r where
+          r = {bases = a, quals = b}
+        |]
+    , rejectUser
+        "spec-dim-12-7"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> [BQ]
+        f a b = [{bases = a, quals = b}]
+        |]
+    , rejectUser
+        "spec-dim-12-8"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> Rd
+        f a b = {name = "x", seq = {bases = a, quals = b}}
+        |]
+    , rejectUser
+        "spec-dim-12-9"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> Rd
+        f a b = r where
+          r = {name = "x", seq = {bases = a, quals = b}}
+        |]
+    , rejectUser
+        "spec-dim-12-10"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> VP
+        f a b = (a, b)
+        |]
+    , rejectUser
+        "spec-dim-12-11"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> Sq
+        f a b = [a, b]
+        |]
+    , rejectUser
+        "spec-dim-12-12"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> WP
+        f a b = {bases = a, quals = b}
+        |]
+    , rejectUser
+        "spec-dim-12-13"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> Two
+        f x y = {a = x, b = y, c = [1,2,3,4,5]}
+        |]
+    , rejectUser
+        "spec-dim-12-14"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: BQ -> Vector 1 Int -> BQ
+        f r b = .(.quals = b) r
+        |]
+    , rejectUser
+        "spec-dim-12-15"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: BQ 3 -> Vector 1 Int -> BQ
+        f r b = .(.quals = b) r
+        |]
+    , rejectUser
+        "spec-dim-12-16"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Rd -> Vector 1 Int -> Rd
+        f r b = .(.seq.quals = b) r
+        |]
+    , rejectUser
+        "spec-dim-12-17"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 1 Int -> [BQ] -> [BQ]
+        f b rs = map (\r -> idBQ (.(.quals = b) r)) rs
+        |]
+    , rejectUser
+        "spec-dim-12-18"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 1 Int -> [Rd] -> [Rd]
+        f b rs = map (\r -> idRd (.(.seq.quals = b) r)) rs
+        |]
+    , rejectUser
+        "spec-dim-12-19"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: [Rd] -> [(Rd, Int)]
+        f rs = map (\r -> (idRd r, len3 (.seq.quals r))) rs
+        |]
+    , rejectUser
+        "spec-dim-12-20"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: BQ -> Int
+        f r = len2 (.bases r) (.quals r)
+        |]
+    , accept
+        "spec-dim-12-21"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector n Int -> Vector n Int -> BQ
+        f a b = {bases = a, quals = b}
+        |]
+    , accept
+        "spec-dim-12-22"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Int -> BQ
+        f x = {bases = [1,2,3], quals = [4,5,6]}
+        |]
+    , accept
+        "spec-dim-12-23"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> [BQ]
+        f a b = [{bases = a, quals = a}, {bases = b, quals = b}]
+        |]
+    , accept
+        "spec-dim-12-24"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Bool -> Vector 3 Int -> Vector 1 Int -> BQ
+        f t a b = ? t = {bases = a, quals = a} : {bases = b, quals = b}
+        |]
+    , accept
+        "spec-dim-12-25"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Vector 3 Int -> Vector 1 Int -> Two
+        f x y = {a = x, b = y, c = [1,2,3,4]}
+        |]
+    , accept
+        "spec-dim-12-26"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: BQ 3 -> Vector 3 Int -> BQ
+        f r b = .(.quals = b) r
+        |]
+    , accept
+        "spec-dim-12-27"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: Rd -> BQ 4 -> Rd
+        f r b = .(.seq = b, .name = "x") r
+        |]
+    , accept
+        "spec-dim-12-28"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: [BQ] -> [Int]
+        f rs = map (\r -> len2 (.bases r) (.quals r)) rs
+        |]
+    , accept
+        "spec-dim-12-29"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: [BQ] -> [Int]
+        f rs = map want rs
+        |]
+    , accept
+        "spec-dim-12-30"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        f :: BQ -> (Vector Int, Vector Int)
+        f r = .(.bases, .quals) r
+        |]
+    , accept
+        "spec-dim-12-31"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        record Rd where
+          name :: Str
+          seq :: BQ
+        record Two (n :: Nat) (m :: Nat) where
+          a :: Vector n Int
+          b :: Vector m Int
+          c :: Vector (n + m) Int
+        newtype VP (n :: Nat) = (Vector n Int, Vector n Int)
+        newtype Sq (n :: Nat) = [Vector n Int]
+        newtype WP (n :: Nat) = BQ n
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector n Int -> Vector n Int -> Int
+        len3 :: Vector 3 Int -> Int
+        want :: BQ n -> Int
+        idBQ :: BQ -> BQ
+        idRd :: Rd -> Rd
+        copy :: BQ n -> BQ n
+        copy r = .(.quals = .bases r) r
+        f :: [BQ] -> [BQ]
+        f rs = map copy rs
         |]
     ]

@@ -1522,7 +1522,7 @@ synthE _ g0 (PatS fgidx fcidx ev (PatGet s [] e0)) = do
       g2 <- subtype' fgidx structType innerType g1
       rejectListSelectorTarget fgidx s (apply g2 innerType)
       let ft = FunU [rcvResolved] (apply g2 retType)
-      return (g2, apply g2 retType, PatS (Idx fgidx ft) fcidx ev (PatGet s [] e0Syn))
+      return (g2, forgetOmitted g2 (apply g2 retType), PatS (Idx fgidx ft) fcidx ev (PatGet s [] e0Syn))
     _ -> do
       rejectListSelectorTarget fgidx s rcvResolved
       (g1, datType) <- selectorType gsyn s
@@ -1530,7 +1530,7 @@ synthE _ g0 (PatS fgidx fcidx ev (PatGet s [] e0)) = do
       let ft = FunU [datType] retType
       (g2, _, e') <- checkG g1 e0 datType
       rejectListSelectorTarget fgidx s (apply g2 datType)
-      return (g2, apply g2 retType, PatS (Idx fgidx ft) fcidx ev (PatGet s [] e'))
+      return (g2, forgetOmitted g2 (apply g2 retType), PatS (Idx fgidx ft) fcidx ev (PatGet s [] e'))
 
 -- Setter. The receiver is checked before the new values, so that
 -- @.count = 42@ can fill an @Int32@ field rather than synthesize @Int@.
@@ -2769,9 +2769,10 @@ checkE i g1 e1 (ForallU v a) = case gammaRigid g1 of
 checkE i g (IntrinsicS IntrNewtypeWrap [xE]) t = do
   scope <- MM.getGeneralScope
   let t' = apply g t
-  case TE.expandWireParent scope t' of
+      (gOpen, opened) = openLengths Built scope (TE.unWhnf (TE.whnf scope t')) g
+  case TE.expandWireParent scope opened of
     Just body -> do
-      (g1, _, xE') <- checkG g xE body
+      (g1, _, xE') <- checkG gOpen xE body
       return (g1, apply g1 t', CoerceS (CoerceNewtype Wrap (apply g1 t')) xE')
     Nothing ->
       MM.throwSourcedError i $
@@ -2839,7 +2840,8 @@ checkE i g1 e1@(LstS _) b = do
   -- Failing a list wire parent, the Packable instance's wire form is used
   -- (@Map a b@). Not 'evaluateType': it re-expands arguments, so for
   -- @type Pat = [Pat]@ the @bWire /= bApplied@ test would never settle.
-  let bWire = TE.wireParentRoot scope bApplied
+  let bWire = TE.wireParentRoot scope opened
+      (gOpen, opened) = openLengths Built scope (TE.unWhnf (TE.whnf scope bApplied)) g1
       isListShape w = case w of
         AppU _ [elemT] ->
           not (isNatExpr elemT || isStrExpr elemT || isRecExpr elemT
@@ -2864,7 +2866,7 @@ checkE i g1 e1@(LstS _) b = do
           _                      -> Nothing
   case effectiveWire of
     Just w -> do
-      (g2, _, e2) <- checkE' i g1 e1 w
+      (g2, _, e2) <- checkE' i (if tier1Ok then gOpen else g1) e1 w
       let natArgs = getNatArgs scope b
           anno = AnnoS (Idx i (apply g2 bApplied)) i e2
       g3 <- checkListNatDims g2 natArgs anno
@@ -2930,7 +2932,8 @@ checkE i g (TupS xs) t = do
         Nothing -> case TE.reduceType scope tApplied >>= tryMatch of
           Just ts -> Just ts
           -- 'reduceType' halts at a newtype (@newtype Pair a = (a, a)@).
-          Nothing -> tryMatch (TE.wireParentRoot scope tApplied)
+          Nothing -> tryMatch (TE.wireParentRoot scope opened)
+      (gOpen, opened) = openLengths Built scope (TE.unWhnf (TE.whnf scope tApplied)) g
   case tsOpt of
     Just ts -> do
       let go gAcc acc [] [] = return (gAcc, reverse acc)
@@ -2938,7 +2941,7 @@ checkE i g (TupS xs) t = do
             (g', _, x') <- checkG gAcc x et
             go g' (x' : acc) xrest trest
           go _ _ _ _ = error "unreachable: arity matched by guard"
-      (gFinal, xs') <- go g [] xs ts
+      (gFinal, xs') <- go gOpen [] xs ts
       -- The original type, not the reduced one: codegen relies on the
       -- alias name (@BTree Int@) surviving.
       return (gFinal, apply gFinal t, TupS xs')
@@ -2965,13 +2968,17 @@ checkE i g (NamS rs) t = do
       if litSet == declSet
         then do
           let rsMap = Map.fromList rs
-              triples = [(k, rsMap Map.! k, fieldT) | (k, fieldT) <- declared]
+              (gOpen, opened) = openLengths Built scope matchedT g
+              fieldTypes = case opened of
+                NamU _ _ _ fs -> fs
+                _ -> declared
+              triples = [(k, rsMap Map.! k, fieldT) | (k, fieldT) <- fieldTypes]
           -- Recurse with check-direction so nested records get reordered.
           let go gAcc acc [] = return (gAcc, reverse acc)
               go gAcc acc ((k, v, fieldT) : rest) = do
                 (gNext, _, v') <- checkG gAcc v fieldT
                 go gNext ((k, v') : acc) rest
-          (gFinal, fields) <- go g [] triples
+          (gFinal, fields) <- go gOpen [] triples
           return (gFinal, apply gFinal matchedT, NamS fields)
         else
           let missing = Set.toList (Set.difference declSet litSet)
@@ -3060,6 +3067,8 @@ checkE i g0 e@(PatS fgidx fcidx ev (PatSet s e0 es0)) t = do
       let seated = do
             outputType <- selectorSetter slotVars s structType
             g3 <- either (const Nothing) Just (subtype scope outputType (apply g2 t) g2)
+            -- The receiver may state a length the expected type omits.
+            guard (not (any (holdsOmitted g3) slotVars))
             return (g3, outputType)
       case seated of
         Nothing -> checkEFallback i g0 e t
@@ -4878,7 +4887,11 @@ checkRigidNats scope i g bodyTypes
           | not (Map.null env)
           , all (`Set.member` gammaObserved g) (Map.keys env)
           , all (`Set.notMember` Set.union rigid rigidSizes) (Map.keys env) ->
-              MM.throwSourcedError (failingTerm env) $ vsep
+              MM.throwSourcedError (failingTerm env) $
+               if any (MT.isPrefixOf "_@omitted" . unTVar) (Map.keys env) then
+                 "An omitted length is unknown, so it cannot be shown to equal another (DIM-5)."
+                   <+> "State the length in the signature that omits it."
+               else vsep
                 [ "A length that a call here chooses when it runs must meet a condition"
                     <+> "that nothing known before the call can show (DIM-10)."
                 , "Each call chooses its own length, and a type annotation cannot fix one."

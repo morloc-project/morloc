@@ -1,0 +1,12 @@
+module main (f)
+import root-py
+import vector-py
+
+source Py from "m.py" ("one" as f)
+
+record Tree (n :: Nat) where
+  a :: Vector n Int
+  b :: Vector n Int
+  kids :: [Tree]
+
+f :: Tree -> Int

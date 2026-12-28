@@ -1,0 +1,21 @@
+plain {"bases":[1,2],"quals":[3,4]}
+plain {"bases":[1,2],"quals":[3]}
+list [{"bases":[1,2],"quals":[3,4]},{"bases":[],"quals":[]},{"bases":[1],"quals":[3]}]
+list [{"bases":[1,2],"quals":[3,4]},{"bases":[1],"quals":[]}]
+nested [{"name":"a","seq":null},{"name":"b","seq":{"bases":[1],"quals":[3]}}]
+nested [{"name":"a","seq":null},{"name":"b","seq":{"bases":[1],"quals":[3,4]}}]
+held {"xs":[1],"ys":[1],"tag":{"bases":[1,2],"quals":[3,4]}}
+held {"xs":[1],"ys":[1],"tag":{"bases":[1,2],"quals":[3]}}
+held {"xs":[1],"ys":[],"tag":{"bases":[1,2],"quals":[3,4]}}
+two {"a":[1],"b":[1,2],"c":[1,2,3]}
+two {"a":[1],"b":[1,2],"c":[1,2]}
+variant [{"Both":[[1],[2]]},{"Lone":[[1,2]]},{"Both":[[1,2],[3,4]]}]
+variant [{"Both":[[1],[2]]},{"Both":[[1,2],[3]]}]
+wrapped [[1],[2]]
+wrapped [[1],[]]
+header [[2,2],[1,2,3,4]]
+header [[2,2],[1,2,3]]
+outer [1,2] {"xs":[1],"ys":[1],"tag":[5,6]}
+outer [1,2] {"xs":[1],"ys":[1],"tag":[5]}
+outer [1,2] {"xs":[1],"ys":[],"tag":[5,6]}
+tree {"leaf":[1],"kids":[{"leaf":[1,2],"kids":[]}]}

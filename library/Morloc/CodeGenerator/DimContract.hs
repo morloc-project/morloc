@@ -18,6 +18,9 @@ A Nat is bound where it is a Vector's length (DIM-8), found by following
 an argument's type through lists, tuples, records, `data` types, optionals
 and aliases,
 or where a label binds it to an argument's value.
+
+A record, newtype or `data` type that omits a Nat has one of its own in each
+value (DIM-12), so its relations form a contract that each such value meets.
 -}
 module Morloc.CodeGenerator.DimContract
   ( dimConstraints
@@ -66,6 +69,15 @@ data Binding = Binding
   -- steps of the path lie inside the header
   }
 
+-- | What checking a type's values needs.
+data Need
+  = Reads Binding
+  | -- | Each value the path reaches in the argument meets a contract of its
+    -- own, given as the members of its JSON object.
+    Occurs Int [Step] [(Text, Text)]
+  | -- | A type that omits a Nat, met again inside itself.
+    Again TypeU
+
 -- | The @dims@ constraint of the command exported as the term at @i@, if
 -- its signature relates the lengths or label values of its arguments.
 dimConstraints :: Int -> MorlocMonad [Text]
@@ -112,15 +124,26 @@ stated et = filter (\c -> case c of Constraint _ _ -> False; _ -> True) (Set.toL
 
 contract :: Scope -> Headers -> Text -> (TypeU, Map.Map TVar Int) -> Either Problem [Text]
 contract scope headers name (et, labels) = do
-  binds <- concat <$> mapM bindsOf (indexed args)
-  contractOver scope name t labels binds
+  needs <- concat <$> mapM needsOf (indexed args)
+  own <- contractOver scope name Nothing t labels [b | Reads b <- needs]
+  return $ case (own, [occurrence k path c | Occurs k path c <- needs]) of
+    (Nothing, []) -> []
+    (c, each) ->
+      [ jsonObj
+          [ ("type", jsonStr "dims")
+          , ("value", jsonObj (fromMaybe none c <> [("each", jsonArr each) | not (null each)]))
+          ]
+      ]
   where
+    none = [("vars", jsonArr []), ("bind", jsonArr []), ("conds", jsonArr []), ("name", jsonStr name)]
+    occurrence k path c =
+      jsonObj (c <> [("arg", jsonInt k), ("path", jsonArr (map (jsonStr . stepText) path))])
     t = snd (unqualify et)
     args = fst (uncurryU t)
     labelArgs = Map.fromList [(k, v) | (v, k) <- Map.toList labels]
-    bindsOf (k, a) = case Map.lookup k labelArgs of
-      Just v | intLabel a -> return [Binding v k [] True Nothing Nothing]
-      _ -> lengths scope headers k [] a
+    needsOf (k, a) = case Map.lookup k labelArgs of
+      Just v | intLabel a -> return [Reads (Binding v k [] True Nothing Nothing)]
+      _ -> lengths scope headers name k [] a
     -- A label of an integer argument binds a Nat or an Int; any other
     -- binds a value no Nat position holds.
     intLabel = integral Set.empty
@@ -130,10 +153,12 @@ contract scope headers name (et, labels) = do
         Just a' | a' /= a, Set.notMember a' seen -> integral (Set.insert a' seen) a'
         _ -> False
 
--- | The @dims@ constraint over the bindings of a command's arguments.
-contractOver :: Scope -> Text -> TypeU -> Map.Map TVar Int -> [Binding] -> Either Problem [Text]
-contractOver scope name t labels binds
-  | null conds && null eqs && null multiples && null roots && not (any shared vars) = return []
+-- | The members of the contract over the bindings of a type's values, if
+-- they are related. Where only some of the type's variables are the
+-- contract's own, a condition on none of them is left to another.
+contractOver :: Scope -> Text -> Maybe (Set.Set TVar) -> TypeU -> Map.Map TVar Int -> [Binding] -> Either Problem (Maybe [(Text, Text)])
+contractOver scope name own t labels binds
+  | null conds && null eqs && null multiples && null roots && not (any shared vars) = return Nothing
   | (r : _) <- unfit =
       Left . Refuse $
         MT.intercalate " and " (List.nub (map relationText r))
@@ -143,18 +168,11 @@ contractOver scope name t labels binds
   | otherwise = do
       bindJs <- mapM bindJson binds
       condJs <- sequence (map rootJson roots <> map condJson conds <> map eqJson eqs <> map multipleJson multiples)
-      return
-        [ jsonObj
-            [ ("type", jsonStr "dims")
-            , ( "value"
-              , jsonObj
-                  [ ("vars", jsonArr [jsonStr (display v) | v <- allVars])
-                  , ("bind", jsonArr bindJs)
-                  , ("conds", jsonArr condJs)
-                  , ("name", jsonStr name)
-                  ]
-              )
-            ]
+      return . Just $
+        [ ("vars", jsonArr [jsonStr (display v) | v <- allVars])
+        , ("bind", jsonArr bindJs)
+        , ("conds", jsonArr condJs)
+        , ("name", jsonStr name)
         ]
   where
     vars = List.nub (map bindVar binds)
@@ -353,6 +371,7 @@ contractOver scope name t labels binds
         [ e
         | p <- natPositionsIn scope t
         , Just e0 <- [typeUToNatExpr p]
+        , maybe True (not . Set.disjoint (NS.freeNatVars e0)) own
         , let sides = ND.sideConditions (ND.NatGe e0 (NS.NatLit 0))
         , e <- map sub ([if b == NS.NatLit 0 then a else NS.NatSub a b | ND.NatGe a b <- sides] <> [e0 | null sides || not (follows sides e0)])
         , not (NS.isGround e)
@@ -503,15 +522,22 @@ stepText (Arm k _) = "a" <> MT.show' k
 -- reach its integer.
 type Headers = Map.Map TVar [(TVar, [Int])]
 
+-- | What is met on the way to a type: the recursive type names being
+-- unfolded, the abstract instances already walked, the arguments whose need
+-- for a check is being decided, and the types that omit a Nat.
+data Walk = Walk
+  { names :: Set.Set TVar
+  , walked :: Set.Set TypeU
+  , deciding :: Set.Set TypeU
+  , omitting :: Set.Set TypeU
+  }
+
 -- | The Vector lengths and header values a value of a type binds, by path
 -- from the value. A literal length is left to the decoders; a literal
 -- header value is not, since no decoder reads it.
-lengths :: Scope -> Headers -> Int -> [Step] -> TypeU -> Either Problem [Binding]
-lengths scope headers = go (Set.empty, Set.empty, Set.empty)
+lengths :: Scope -> Headers -> Text -> Int -> [Step] -> TypeU -> Either Problem [Need]
+lengths scope headers name = go (Walk Set.empty Set.empty Set.empty Set.empty)
   where
-    -- The first set holds the recursive type names being unfolded on the
-    -- way to this type; the second, the abstract instances already walked;
-    -- the third, the arguments whose need for a check is being decided.
     go st k path t = case t of
       AppU (VarU v) [n, a]
         | v == MBT.vector -> (<>) <$> lengthOf k path n <*> go st k (path <> [Each]) a
@@ -521,11 +547,46 @@ lengths scope headers = go (Set.empty, Set.empty, Set.empty)
         | v == MBT.tuple (length ts) -> concat <$> sequence [go st k (path <> [Field j]) x | (j, x) <- indexed ts]
       AppU (VarU v) [n, _]
         | MBT.isTableVar v -> rowsOf k path n
+      AppU (VarU v) ts
+        | Just (locals, t') <- opened v ts ->
+            if Set.member t (omitting st)
+              then return [Again t]
+              else occurrence st {omitting = Set.insert t (omitting st)} k path t (Set.fromList locals) t'
       NamU _ _ _ rs -> concat <$> sequence [go st k (path <> [Field j]) x | (j, (_, x)) <- indexed rs]
       OptionalU a -> go st k (path <> [Some]) a
       _ -> case [v | Just v <- [TE.headName t], recursive v] of
         [v] | Set.member v (names st) -> reenter st v k path t
-        named -> unfold (withNames (Set.union (names st) (Set.fromList named)) st) k path t
+        named -> unfold st {names = Set.union (names st) (Set.fromList named)} k path t
+    -- A record, newtype or `data` type with each Nat it omits named.
+    opened v ts = case Map.lookup v scope of
+      Just ((ps, _, _, _, kind) : _)
+        | kind `elem` [TypedefNewtype, TypedefEnum]
+        , Just pairs <- zipExact ps ts
+        , locals@(_ : _) <- [local p | (Left (p, _), NatVoidU) <- pairs] ->
+            Just (locals, AppU (VarU v) [case x of (Left (p, _), NatVoidU) -> NatVarU (local p); (_, a) -> a | x <- pairs])
+      _ -> Nothing
+    local (TV p) = TV (p <> "@own")
+    -- The needs of a value whose type omits the Nats `locals`: those that
+    -- read them are met by each such value alone.
+    occurrence st k path t locals t' = do
+      inner <- go st k [] t'
+      let isOwn b = not (Set.disjoint locals (reads' b))
+          own = [b | Reads b <- inner, isOwn b]
+          outer = [Reads b {bindPath = path <> bindPath b} | Reads b <- inner, not (isOwn b)]
+          within = [Occurs j (path <> p) c | Occurs j p c <- inner]
+          others = [Again x | Again x <- inner, x /= t]
+          again = or [x == t | Again x <- inner]
+      if any (\b -> not (reads' b `Set.isSubsetOf` locals)) own
+        then Left . Refuse $
+          "the dimensions of " <> render (pretty t) <> " cannot be checked: a length in it depends both on one"
+            <> " the type omits and on one it states; state both"
+        else do
+          c <- contractOver scope name (Just locals) t' Map.empty own
+          let checks = [Occurs k path fields | Just fields <- [c]] <> within
+          if again && not (null checks && null outer)
+            then refuse t
+            else return (checks <> outer <> others)
+    reads' b = maybe (Set.singleton (bindVar b)) NS.freeNatVars (bindEq b)
     unfold st k path t = case representation scope headers t of
       Just (hs, body) -> (<>) <$> (concat <$> mapM (header k path) hs) <*> go st k path body
       Nothing | Just arms <- constructors t ->
@@ -556,7 +617,7 @@ lengths scope headers = go (Set.empty, Set.empty, Set.empty)
       inst <- abstract st v t
       if Set.member inst (walked st)
         then return []
-        else case unfold (withWalked (Set.insert inst (walked st)) st) k path inst of
+        else case unfold st {walked = Set.insert inst (walked st)} k path inst of
           Right [] -> return []
           Right _ -> refuse t
           Left (Refuse _) -> refuse t
@@ -588,18 +649,13 @@ lengths scope headers = go (Set.empty, Set.empty, Set.empty)
     holds st kind x = case kind of
       KindType
         | Set.member x (deciding st) -> return False
-        | otherwise -> needs (go (Set.empty, Set.empty, Set.insert x (deciding st)) 0 [] x)
+        | otherwise -> needs (go (Walk Set.empty Set.empty (Set.insert x (deciding st)) Set.empty) 0 [] x)
       _ -> needs (lengthOf 0 [] x)
     needs r = case r of
       Right [] -> return False
       Right _ -> return True
       Left (Refuse _) -> return True
       Left e -> Left e
-    names (a, _, _) = a
-    walked (_, b, _) = b
-    deciding (_, _, c) = c
-    withNames a (_, b, c) = (a, b, c)
-    withWalked b (a, _, c) = (a, b, c)
     -- Whether a definition of the name applies one of its Type parameters
     -- to arguments, which a stand-in cannot.
     headParam v = or
@@ -633,12 +689,12 @@ lengths scope headers = go (Set.empty, Set.empty, Set.empty)
       let at = path <> map Field fields
           h = Just (desc, length fields)
        in case n of
-            NatVarU v -> return [Binding v k at True Nothing h]
-            IntVarU v -> return [Binding v k at True Nothing h]
+            NatVarU v -> return [Reads (Binding v k at True Nothing h)]
+            IntVarU v -> return [Reads (Binding v k at True Nothing h)]
             VoidU _ -> return []
             _ -> do
               e <- natExpr ("the " <> desc) n
-              return [Binding (synthetic k at e) k at True (Just e) h]
+              return [Reads (Binding (synthetic k at e) k at True (Just e) h)]
     -- No decoder reads a table's row count, so a literal one is checked
     -- here too.
     -- A Nat position with its aliases and ground sizes reduced. A literal
@@ -665,13 +721,13 @@ lengths scope headers = go (Set.empty, Set.empty, Set.empty)
       VoidU _ -> return []
       _ -> do
         e <- natExpr "a row count" n
-        return [Binding (synthetic k path e) k path False (Just e) Nothing]
+        return [Reads (Binding (synthetic k path e) k path False (Just e) Nothing)]
     lengthOf k path n = case n of
-      NatVarU v -> return [Binding v k path False Nothing Nothing]
-      IntVarU v -> return [Binding v k path False Nothing Nothing]
+      NatVarU v -> return [Reads (Binding v k path False Nothing Nothing)]
+      IntVarU v -> return [Reads (Binding v k path False Nothing Nothing)]
       VoidU _ -> return []
       _ -> do
         e <- natExpr "a length" n
         return $ if NS.isGround e && reduced n == n
           then []
-          else [Binding (synthetic k path e) k path False (Just e) Nothing]
+          else [Reads (Binding (synthetic k path e) k path False (Just e) Nothing)]

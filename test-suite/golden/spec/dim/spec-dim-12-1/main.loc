@@ -1,0 +1,66 @@
+-- DIM-12: the Nat a record, newtype or `data` type omits is one length in
+-- each value, shared by its fields.
+module main (plain, list, nested, held, two, variant, wrapped, header, outer, tree)
+
+import root-py
+import vector-py
+
+source Py from "m.py"
+  ("one" as plain, "one" as list, "one" as nested, "one" as held, "one" as two, "one" as variant, "one" as wrapped, "one" as header,
+   "one" as outer, "one" as tree)
+
+record Reads (n :: Nat) where
+  bases :: Vector n Int
+  quals :: Vector n Int
+
+record Named where
+  name :: Str
+  seq :: ?Reads
+
+record Tagged (n :: Nat) a where
+  xs :: Vector n Int
+  ys :: Vector n Int
+  tag :: a
+
+record Two (n :: Nat) (m :: Nat) where
+  a :: Vector n Int
+  b :: Vector m Int
+  c :: Vector (n + m) Int
+
+data Side (n :: Nat) = Both (Vector n Int) (Vector n Int) | Lone (Vector n Int)
+newtype Pair (n :: Nat) = (Vector n Int, Vector n Int)
+newtype Grid (r :: Nat) (c :: Nat) = ((r@Int, c@Int), Vector (r * c) Int)
+
+record Tree (n :: Nat) where
+  leaf :: Vector n Int
+  kids :: [Tree]
+
+--' A record
+plain :: Reads -> Int
+
+--' A length for each element
+list :: [Reads] -> Int
+
+--' Inside another record
+nested :: [Named] -> Int
+
+--' One omitted length inside another
+held :: Tagged Reads -> Int
+
+--' A length computed from others
+two :: Two -> Int
+
+--' A `data` value
+variant :: [Side] -> Int
+
+--' A newtype
+wrapped :: Pair -> Int
+
+--' A newtype that holds its lengths
+header :: Grid -> Int
+
+--' A stated length beside an omitted one
+outer :: Vector n Int -> Tagged (Vector n Int) -> Int
+
+--' A recursive type whose lengths nothing relates
+tree :: Tree -> Int
