@@ -701,7 +701,7 @@ struct first_taken<Probe, U, Us...> {
 // number types the call takes; a call that takes none in braces deduces the
 // type it is given.
 template<bool Checked, typename Probe, typename T>
-decltype(auto) number_arg(T&& v) {
+decltype(auto) number_arg(Probe, T&& v) {
     using V = std::remove_cvref_t<T>;
     if constexpr (Checked) {
         return checked_num<V>{v};
