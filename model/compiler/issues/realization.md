@@ -127,8 +127,10 @@ preference, then size).
   A second witness [reproduced, 2026-12-27]: in vector's test suite, adding
   `testEqual ".[4] four" (match (@try (.[4] four)) | (Ok v) = v | (Err _) = -1) -1`
   to `testSlicer` stops vector-r's build with the same message; vector-cpp,
-  vector-py and vector-rust build. So the suite does not cover an index out of
-  range.
+  vector-py and vector-rust build. vector-r builds with its
+  checks when it calls `vectorSuite id`, where `vectorSuite extra = suite
+  (runTests . extra)`; vector-cpp and vector-rust stop on that form, and build
+  with `suite runTests`. The suite uses the form that builds in each.
 
   A third witness [reproduced, 2026-12-28]: root's test suite with its extra
   checks passed as an argument, `rootSuite extra = suite (runTests . extra)`
