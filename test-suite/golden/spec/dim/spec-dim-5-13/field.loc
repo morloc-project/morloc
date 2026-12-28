@@ -1,0 +1,13 @@
+module main (f)
+import root-py
+import vector-py
+
+source Py from "m.py" ("ln" as len3)
+len3 :: Vector 3 Int -> Int
+
+record Reads (n :: Nat) where
+  bases :: Vector n Int
+  quals :: Vector n Int
+
+f :: Reads -> Int
+f r = len3 (.bases r)

@@ -250,12 +250,13 @@ typecheckWith :: [(Int, TypeU)] -> Maybe TypeU -> AnnoS Int ManyPoly Int -> Morl
 typecheckWith names expected e0 = do
   chosenLengthsApplied e0
   -- An exported command's own lambda is applied once per call (DIM-10).
-  let g0 = labelRoot e0 (emptyGamma {gammaDefinitionLambda = ownLambda e0, gammaGivenNames = names})
+  let g0 = labelRoot e0 (emptyGamma {gammaDefinitionLambda = ownLambda e0, gammaGivenNames = names, gammaOmitted = Just Set.empty})
   (g1inferred, rootT, e1inferred) <- case expected of
     Nothing -> synthG g0 e0
     Just t -> checkG g0 e0 t
-  (g1raw, e1) <- resolveCtorsStrict (annoSIndex e0) g1inferred e1inferred
-  finishRoot g1raw rootT e1
+  (g1ctors, e1) <- resolveCtorsStrict (annoSIndex e0) g1inferred e1inferred
+  g1raw <- finishSlices g1ctors
+  finishRoot g1raw {gammaOmitted = Nothing} rootT e1
 
 -- | What follows inference of a tree: literal defaults, instance
 -- resolution, and the checks that need every existential solved.
@@ -1036,15 +1037,86 @@ isRepresentationCast (AnnoS _ _ (LamS _ (AnnoS _ _ (IntrinsicS intr _)))) =
   intr `elem` [IntrNewtypeUnwrap, IntrNewtypeWrap]
 isRepresentationCast _ = False
 
--- | Result type of slicing a container. A leading Nat parameter becomes
--- 'NatVoidU', which matches any Nat. A fresh existential would never be
--- solved and would reach later stages as a quantified variable.
-bracketSliceResultType :: Gamma -> TypeU -> (Gamma, TypeU)
-bracketSliceResultType g t@(AppU h args) = case args of
-  (a : rest) | maybe False fillsNat (kindOfU a) ->
-    (g, AppU h (NatVoidU : rest))
-  _ -> (g, t)
-bracketSliceResultType g t = (g, t)
+-- | DIM-11: the type of a slice of a container. A Vector's length is
+-- computed where the receiver's length and the bounds are known, and kept by
+-- a slice that takes every element; any other length is omitted. A slice of
+-- an @IFile a@ is a slice of @a@; codegen rejects a non-list @a@.
+sliceType :: Scope -> (SliceBound, SliceBound, SliceBound) -> TypeU -> TypeU
+sliceType scope bounds@(start, stop, step) t = case TE.unWhnf (TE.whnf scope t) of
+  AppU (VarU v) [a]
+    | v == BT.ifileVar -> sliceType scope bounds a
+  AppU (VarU v) [n, a]
+    | v == BT.vector, isNat n -> AppU (VarU v) [vectorLength n, a]
+  AppU h args
+    | (ns@(_ : _), rest) <- span isNat args -> AppU h (map (const NatVoidU) ns <> rest)
+  _ -> t
+  where
+    isNat = maybe False fillsNat . kindOfU
+    vectorLength n
+      | start == BoundAbsent, stop == BoundAbsent, step `elem` [BoundAbsent, BoundKnown 1, BoundKnown (-1)] = n
+      | Just len <- natPositionExpr n >>= NS.evalNat Map.empty
+      , Just k <- sliceLength len bounds = NatLitU k
+      | otherwise = NatVoidU
+
+-- | The length of a slice of a sequence of the given length (COLL-3), where
+-- its bounds are known. A step of zero gives none.
+sliceLength :: Integer -> (SliceBound, SliceBound, SliceBound) -> Maybe Integer
+sliceLength len (start, stop, step) = do
+  by <- at 1 step
+  first <- place by (if by > 0 then 0 else len - 1) start
+  end <- place by (if by > 0 then len else -1) stop
+  case compare by 0 of
+    EQ -> Nothing
+    GT -> Just (max 0 ((end - first + by - 1) `div` by))
+    LT -> Just (max 0 ((first - end - by - 1) `div` negate by))
+  where
+    at def b = case b of
+      BoundAbsent -> Just def
+      BoundKnown k -> Just k
+      BoundUnknown -> Nothing
+    place by def b = case b of
+      BoundKnown k ->
+        let k' = if k < 0 then k + len else k
+         in Just (if by > 0 then max 0 (min len k') else max (-1) (min (len - 1) k'))
+      _ -> at def b
+
+-- | Give each waiting slice whose receiver's type is now known its type,
+-- until none is.
+settleSlices :: Gamma -> MorlocMonad Gamma
+settleSlices g0
+  | null (gammaSlices g0) = return g0
+  | otherwise = do
+      g1 <- foldM settle g0 {gammaSlices = []} (reverse (gammaSlices g0))
+      if length (gammaSlices g1) < length (gammaSlices g0) then settleSlices g1 else return g1
+  where
+    settle g p@(PendingSlice i rcv bounds result)
+      | openType (apply g rcv) = return g {gammaSlices = p : gammaSlices g}
+      | otherwise = do
+          scope <- MM.getGeneralScope
+          subtype' i (apply g (sliceType scope bounds (apply g rcv))) (apply g result) g
+
+-- | Settle the slices no more inference can. A receiver of unknown type is
+-- of the container its slice is used as; where that is unknown too, code
+-- generation reports the receiver (POLY-6).
+finishSlices :: Gamma -> MorlocMonad Gamma
+finishSlices g0 = do
+  g <- settleSlices g0
+  case reverse (gammaSlices g) of
+    [] -> return g
+    PendingSlice i rcv _ result : rest -> do
+      scope <- MM.getGeneralScope
+      let known = not (openType (apply g result))
+          rcvType
+            | known = sliceType scope (BoundUnknown, BoundUnknown, BoundUnknown) (apply g result)
+            | otherwise = apply g result
+      g' <- subtype' i (apply g rcv) rcvType g
+      finishSlices (if known then g' else g' {gammaSlices = reverse rest})
+
+-- | Whether nothing about a type is known.
+openType :: TypeU -> Bool
+openType t = case t of
+  ExistU _ ([], _) ([], _) -> True
+  _ -> False
 
 
 -- | The advice for a method with no instance at a type. A signature can only
@@ -1517,31 +1589,28 @@ synthE _ g0 (PatS fgidx fcidx ev (PatIndex iExpr rcvExpr)) = do
           ft = FunU [apply g5 idxType, apply g5 expectedRcv] resultType
       return (g5, resultType, PatS (Idx fgidx ft) fcidx ev (PatIndex i' rcvSynExpr))
 -- xs[i:j:k]. Each bound gets its own bare existential; whether a bound is
--- absent is carried by NullS, not by the type. The result type is from
--- 'bracketSliceResultType'.
+-- absent is carried by NullS, not by the type.
 synthE _ g0 (PatS fgidx fcidx ev (PatSlice startE stopE stepE rcvExpr)) = do
   (g1, rcvType, rcv') <- synthG g0 rcvExpr
   let rcvType' = apply g1 rcvType
   earlyBracketCheck fcidx PatternBracketSlice rcvType'
-  let (g1a, bareResultType) = bracketSliceResultType g1 rcvType'
-      (g2, startTy) = newvar "bslice_start_" g1a
+  let (g2, startTy) = newvar "bslice_start_" g1
       (g3, stopTy)  = newvar "bslice_stop_"  g2
       (g4, stepTy)  = newvar "bslice_step_"  g3
   (g5, _, s1) <- checkG g4 startE startTy
   (g6, _, s2) <- checkG g5 stopE  stopTy
   (g7, _, s3) <- checkG g6 stepE  stepTy
-  -- Slicing an @IFile a@ gives @a@; codegen rejects a non-list @a@.
+  scope <- MM.getGeneralScope
   let resolvedRcv = apply g7 rcvType'
-      isIFile = headTVar resolvedRcv == Just BT.ifileVar
-      resultType =
-        if isIFile
-          then case resolvedRcv of
-            AppU _ (innerType : _) -> innerType
-            _ -> apply g7 bareResultType
-          else apply g7 bareResultType
+      bounds = (sliceBound g0 startE, sliceBound g0 stopE, sliceBound g0 stepE)
+      (g8, resultType)
+        | openType resolvedRcv =
+            let (gr, r) = newvar "bslice_" g7
+             in (gr {gammaSlices = PendingSlice fgidx resolvedRcv bounds r : gammaSlices gr}, r)
+        | otherwise = (g7, sliceType scope bounds resolvedRcv)
       ft = FunU [apply g7 startTy, apply g7 stopTy, apply g7 stepTy, rcvType']
               resultType
-  return (g7, resultType, PatS (Idx fgidx ft) fcidx ev (PatSlice s1 s2 s3 rcv'))
+  return (g8, resultType, PatS (Idx fgidx ft) fcidx ev (PatSlice s1 s2 s3 rcv'))
 --   -->E0
 synthE _ g (AppS f []) = do
   (g1, t1, f1) <- synthG g f
@@ -1844,7 +1913,9 @@ synthE i g0 (VarS v (PolymorphicExpr cls clsName t0 rs0)) = do
 
       (g12, es', settledRest) <- checkImplementations g11 t es
 
-      let ctorsSettled = length (gammaPendingCtors g11raw) <= length (gammaPendingCtors g10)
+      let ctorsSettled =
+            length (gammaPendingCtors g11raw) <= length (gammaPendingCtors g10)
+              && length (gammaSlices g11raw) <= length (gammaSlices g10)
       return (g12, applyGen g12 e' : es', settled && settledRest && ctorsSettled)
 
 -- The existential is subtyped against the type the enclosing VarS knows.
@@ -2440,7 +2511,7 @@ etaExpandSynthE i g1 funType0 funExpr0 _f xs0 = do
   case funType1 of
     FunU ts t -> case drop numArgs ts of
       -- full application
-      [] -> return (g2, apply g2 t, AppS funExpr0 inputExprs)
+      [] -> return (g2, forgetOmitted g2 (apply g2 t), AppS funExpr0 inputExprs)
       -- partial application
       remainingParams -> do
         (g3, newVarsWithTypes) <-
@@ -2499,7 +2570,8 @@ application ::
 -- ----------------------------------------- -->App
 --  g1 |- A->C o e =>> C -| g2
 application i g0 es0 (FunU as0 b0) = do
-  (g1, as1, es1, remainder) <- zipCheck i g0 es0 as0
+  (g1args, as1, es1, remainder) <- zipCheck i g0 es0 as0
+  g1 <- settleSlices g1args
   let funType = apply g1 $ FunU (as1 <> remainder) b0
   insetSay $ "remainder:" <+> vsep (map pretty remainder)
   return (g1, funType, es1)
@@ -3677,6 +3749,11 @@ tryEvalConst g (AppS (AnnoS _ _ (LamS vs (AnnoS _ _ body))) args)
 tryEvalConst g (ShapeS _ _ (AnnoS _ _ e)) = tryEvalConst g e
 tryEvalConst _ _ = Nothing
 
+-- | What is known of a slice's bound.
+sliceBound :: Gamma -> AnnoS g f c -> SliceBound
+sliceBound _ (AnnoS _ _ NullS) = BoundAbsent
+sliceBound g (AnnoS _ _ e) = maybe BoundUnknown BoundKnown (tryEvalInt g e)
+
 -- | Try to reduce an expression to an integer constant.
 tryEvalInt :: Gamma -> ExprS g f c -> Maybe Integer
 tryEvalInt g e = case tryEvalConst g e of
@@ -4368,9 +4445,11 @@ isOptionalU _ = False
 checkSigned :: AnnoS Int ManyPoly Int -> MorlocMonad Checked
 checkSigned e0@(AnnoS i _ _) = do
       chosenLengthsApplied e0
-      let g0 = emptyGamma {gammaRigid = Just Set.empty}
+      let g0 = emptyGamma {gammaRigid = Just Set.empty, gammaOmitted = Just Set.empty}
       (g1inferred, rootT, e1inferred) <- synthG g0 e0
-      (g1unsettled, e1) <- resolveCtorsStrict i g1inferred e1inferred
+      (g1ctors, e1) <- resolveCtorsStrict i g1inferred e1inferred
+      g1sliced <- finishSlices g1ctors
+      let g1unsettled = g1sliced {gammaOmitted = Nothing}
       scope <- MM.getGeneralScope
       g1 <- case settleDeferred scope g1unsettled of
         Left (site, err) -> MM.throwSourcedError (fromMaybe i site) err
@@ -4541,9 +4620,12 @@ inferScheme :: AnnoS Int ManyPoly Int -> MorlocMonad (Either MDoc EType)
 inferScheme e0 = do
   scope <- MM.getGeneralScope
   env <- MM.gets stateInstances
-  let g0 = emptyGamma {gammaRigid = Just Set.empty, gammaAssumedConstraints = Just [], gammaDefinitionLambda = ownLambda e0}
+  let g0 = emptyGamma {gammaRigid = Just Set.empty, gammaAssumedConstraints = Just [], gammaDefinitionLambda = ownLambda e0, gammaOmitted = Just Set.empty}
   (g1inferred, t0, e1inferred) <- synthG g0 e0
-  (g1s, e1) <- resolveCtorsStrict (annoSIndex e0) g1inferred e1inferred
+  (g1c, e1) <- resolveCtorsStrict (annoSIndex e0) g1inferred e1inferred
+  g1sliced <- settleSlices g1c
+  let openSlice = not (null (gammaSlices g1sliced))
+      g1s = g1sliced {gammaOmitted = Nothing}
   checkShapes g1s e1
   let g1u = foldl (\g (AnnoS (Idx _ t) _ _, sh) -> imposeShape g t sh) g1s [(r, sh) | AnnoS _ _ (ShapeS _ sh r) <- annoNodes e1]
   case settleDeferred scope g1u of
@@ -4602,6 +4684,7 @@ inferScheme e0 = do
                         }
                   else Left "a constraint neither an instance nor the type's variables answer"
       if
+        | openSlice -> return (Left "a slice of a value whose type each use gives")
         | openShape -> return (Left "an open tuple or record shape")
         | any snd exists -> return (Left "a tuple or record no named type gives")
         | not stated -> return (Left "a kind-level, effect or annotated variable")

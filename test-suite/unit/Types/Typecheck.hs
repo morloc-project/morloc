@@ -24,7 +24,7 @@ import qualified Data.Text as MT
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit
 import Types.Common
-import Spec.Common (rejectSaying)
+import Spec.Common (rejectSaying, rejectUser)
 
 unitTypeTests :: TestTree
 unitTypeTests =
@@ -1864,7 +1864,7 @@ gradualDesugarTests =
           Right _ -> assertFailure "Expected exactly one export"
           Left e  -> assertFailure $ "Expected success, got: " <> show e
 
-    -- Concrete <-> gradual subtype flows in both directions.
+    -- A concrete length flows into an omitted one, never the reverse (DIM-5).
     , expectPass "concrete `Vector 3 Int` flows into `Vector Int` arg"
         [r|
       module main (result)
@@ -1876,7 +1876,7 @@ gradualDesugarTests =
       result :: Int
       result = f xs
         |]
-    , expectPass "gradual `Vector Int` flows into `Vector 3 Int` arg"
+    , rejectUser "gradual `Vector Int` does not flow into a `Vector 3 Int` arg"
         [r|
       module main (result)
       newtype Vector (n :: Nat) a = [a]

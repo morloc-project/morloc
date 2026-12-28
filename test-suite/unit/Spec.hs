@@ -52,7 +52,9 @@ specTests =
     , localOption (mkTimeout 2000000) derivTests
     , localOption (mkTimeout 2000000) instanceAnnotationTests
     , localOption (mkTimeout 5000000) dimTests
+    , localOption (mkTimeout 2000000) dim5Tests
     , localOption (mkTimeout 2000000) dim7Tests
+    , localOption (mkTimeout 2000000) dim11Tests
     , localOption (mkTimeout 2000000) cls5Tests
     , localOption (mkTimeout 2000000) cls16Tests
     , gen14Tests

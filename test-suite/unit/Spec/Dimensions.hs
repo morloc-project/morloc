@@ -4,7 +4,9 @@
 
 module Spec.Dimensions
   ( dimTests
+  , dim5Tests
   , dim7Tests
+  , dim11Tests
   ) where
 
 import Morloc.Frontend.Namespace
@@ -1653,3 +1655,442 @@ dim7Tests =
   where
     n = TV "n"
     m = TV "m"
+
+dim5Tests :: TestTree
+dim5Tests =
+  testGroup
+    "DIM-5"
+    [ rejectUser
+        "spec-dim-5-1"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: Vector Int -> Int
+        f v = len3 v
+        |]
+    , rejectUser
+        "spec-dim-5-2"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: Int -> Int
+        f k = len3 (mk k)
+        |]
+    , rejectUser
+        "spec-dim-5-3"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        record BQ (n :: Nat) where
+          bases :: Vector n Int
+          quals :: Vector n Int
+        f :: BQ -> Int
+        f r = len3 (.bases r)
+        |]
+    , rejectUser
+        "spec-dim-5-4"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: Vector Int -> Vector 3 Int
+        f v = v
+        |]
+    , rejectUser
+        "spec-dim-5-5"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: Vector Int -> Vector Int -> Int
+        f a b = dot a b
+        |]
+    , rejectUser
+        "spec-dim-5-6"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: Vector Int -> Vector n Int -> Int
+        f a b = dot a b
+        |]
+    , rejectUser
+        "spec-dim-5-7"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: Int -> Int
+        f k = len3 (same (mk k))
+        |]
+    , rejectUser
+        "spec-dim-5-8"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        map :: (a -> b) -> [a] -> [b]
+        f :: [Vector Int] -> [Int]
+        f vs = map len3 vs
+        |]
+    , rejectUser
+        "spec-dim-5-9"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: Vector Int -> Int
+        f v = len3 (pack3 v)
+        |]
+    , rejectUser
+        "spec-dim-5-10"
+        [r|
+        module main (f, h)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: (Vector Int -> Int) -> Int
+        f g = g [1]
+        h :: Int
+        h = f len3
+        |]
+    , accept
+        "spec-dim-5-11"
+        [r|
+        module main (f, g, h, k)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        f :: Vector Int -> Int
+        f v = size v
+        g :: Vector 3 Int -> Vector Int
+        g v = v
+        h :: Vector Int -> Vector Int
+        h v = same v
+        k :: Vector Int -> Vector m Int
+        k v = v
+        |]
+    , accept
+        "spec-dim-5-12"
+        [r|
+        module main (f, g, h)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        map :: (a -> b) -> [a] -> [b]
+        f :: [Int] -> [Int]
+        f ks = map size (map (\k -> same (mk k)) ks)
+        g :: [Int] -> [Int]
+        g ks = map size (map mk ks)
+        h :: [Vector Int]
+        h = [[1], [1, 2], mk 3]
+        |]
+    ]
+
+dim11Tests :: TestTree
+dim11Tests =
+  testGroup
+    "DIM-11"
+    [ rejectUser
+        "spec-dim-11-1"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f :: Vector 3 Int -> Vector 7 Int
+        f y = .[0:2] y
+        |]
+    , rejectUser
+        "spec-dim-11-2"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f :: Vector n Int -> Vector n Int
+        f y = .[0:2] y
+        |]
+    , rejectUser
+        "spec-dim-11-3"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f :: Vector 3 Int -> Int -> Int
+        f y k = len3 (.[0:k] y)
+        |]
+    , rejectUser
+        "spec-dim-11-4"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f :: Vector 9 Int -> Int
+        f y = dot (.[0:2] y) (.[0:5] y)
+        |]
+    , rejectUser
+        "spec-dim-11-5"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        type Nine = Vector 9 Int
+        f :: Nine -> Nine
+        f y = .[0:2] y
+        |]
+    , rejectUser
+        "spec-dim-11-6"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f :: [Vector 3 Int] -> [Int]
+        f vs = map len3 (map (.[0:2]) vs)
+        |]
+    , rejectUser
+        "spec-dim-11-7"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f :: Vector 3 Int -> Int
+        f y = let g = \z -> .[0:2] z in len3 (g y)
+        |]
+    , rejectUser
+        "spec-dim-11-8"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f :: Vector 3 Int -> Int
+        f y = len3 (g y)
+        g z = .[0:2] z
+        |]
+    , accept
+        "spec-dim-11-9"
+        [r|
+        module main (f1, f2, f3, f4, f5, f6, f7)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f1 :: Vector 3 Int -> Vector 2 Int
+        f1 y = .[0:2] y
+        f2 :: Vector 9 Int -> Int
+        f2 y = dot (.[-2:] y) (.[7:99] y)
+        f3 :: Vector 9 Int -> Int
+        f3 y = len5 (.[::-2] y)
+        f4 :: Vector 9 Int -> Int
+        f4 y = len2 (.[6:2:-2] y)
+        f5 :: Vector n Int -> Vector n Int
+        f5 y = .[::-1] y
+        f6 :: Vector 9 Int -> Vector 0 Int
+        f6 y = .[5:2] y
+        f7 :: Vector 9 Int -> Int
+        f7 y = let k = 2 in len2 (.[0:k] y)
+        |]
+    , accept
+        "spec-dim-11-10"
+        [r|
+        module main (f1, f2, f3, f4, f5)
+        newtype Vector (n :: Nat) a = List a
+        len3 :: Vector 3 Int -> Int
+        size :: Vector n Int -> Int
+        dot :: Vector n Int -> Vector n Int -> Int
+        same :: Vector n Int -> Vector n Int
+        mk :: Int -> Vector Int
+        pack3 :: Vector n Int -> Vector (n + 3) Int
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        map :: (a -> b) -> [a] -> [b]
+        len2 :: Vector 2 Int -> Int
+        len5 :: Vector 5 Int -> Int
+        f1 :: Vector 3 Int -> Int -> Int
+        f1 y k = size (.[0:k] y)
+        f2 :: [Vector 3 Int] -> [Int]
+        f2 vs = map size (map (.[0:2]) vs)
+        f3 :: [Vector 3 Int] -> [Int]
+        f3 vs = map len2 (map (\y -> .[0:2] y) vs)
+        f4 :: Vector 3 Int -> Int
+        f4 y = len2 (g y)
+        g z = .[0:2] z
+        f5 :: Vector n Int -> Vector Int
+        f5 y = .[0:2] y
+        |]
+    , rejectUser
+        "spec-dim-11-11"
+        [r|
+        module main (f)
+        newtype Vector (n :: Nat) a = List a
+        class SliceableDim f where
+          __get_slice_dim__ :: ?I64 -> ?I64 -> ?I64 -> f n a -> f m a
+        instance SliceableDim Vector
+        f :: IFile (Vector 9 Int) -> Vector 9 Int
+        f h = .[0:2] h
+        |]
+    , accept
+        "spec-dim-11-12"
+        [r|
+        module main (f)
+        map :: (a -> b) -> [a] -> [b]
+        f :: [IFile [Int]] -> [[Int]]
+        f hs = map (.[0:2]) hs
+        |]
+    ]

@@ -72,6 +72,8 @@ module Morloc.Namespace.State
   , Wanted (..)
   , GammaIndex (..)
   , ConstVal (..)
+  , PendingSlice (..)
+  , SliceBound (..)
   , NumLitKind (..)
   , PendingCtor (..)
 
@@ -1221,6 +1223,13 @@ data Gamma = Gamma
   -- solved by an equation, and every condition over one must hold for each
   -- of its values.
   , gammaObserved :: Set.Set TVar
+  -- | While a type is inferred, the observed values that stand for omitted
+  -- lengths (DIM-5). Nothing where types are only matched, and an omitted
+  -- length matches any.
+  , gammaOmitted :: Maybe (Set.Set TVar)
+  -- | Slices of a value whose type was not known where they were typed
+  -- (DIM-11).
+  , gammaSlices :: [PendingSlice]
   -- | The observed values that each run of a suspension chooses again.
   , gammaPerRun :: Set.Set TVar
   -- | The variables of the signatures used here that stand for one value
@@ -1263,6 +1272,18 @@ data PendingCtor
   | PendingConvert Int Intrinsic TypeU TypeU
   -- ^ a @widen or @narrow from the first type to the second (INTR-10, INTR-11)
   deriving (Show)
+
+-- | A slice waiting for its receiver's type: the term, the receiver's type,
+-- the start, stop and step, and the result's type.
+data PendingSlice = PendingSlice Int TypeU (SliceBound, SliceBound, SliceBound) TypeU
+  deriving (Show)
+
+-- | A bound of a slice as far as the compiler knows it.
+data SliceBound
+  = BoundAbsent
+  | BoundKnown Integer
+  | BoundUnknown
+  deriving (Show, Eq)
 
 data NumLitKind
   = IntDefault

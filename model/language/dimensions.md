@@ -64,13 +64,24 @@ ones given fill the leading Nat positions, and the rest are unknown
 dimensions. A concrete dimension flows into an unknown one. Type-kinded arguments are
 never omitted.
 
-### DIM-5 An unknown dimension flowing into a known one
-Intent: open
-Code: unaudited
+### DIM-5 An omitted length never flows into a stated one
+Intent: ruled 2026-12-28
+Tests: spec-dim-5-1, spec-dim-5-2, spec-dim-5-3, spec-dim-5-4, spec-dim-5-5, spec-dim-5-6, spec-dim-5-7, spec-dim-5-8, spec-dim-5-9, spec-dim-5-10, spec-dim-5-11, spec-dim-5-12, spec-dim-5-13
+Code: conforms 2026-12-28
 
-DIM-4 lets `Vector 3 a` flow into `Vector a`. May `Vector a` flow into
-`Vector 3 a`? Candidates: (a) no, a type error; (b) yes, with the DIM-3
-runtime check at that point.
+DIM-4 lets `Vector 3 a` flow into `Vector a`. `Vector a` does not flow into
+`Vector 3 a`, nor into `Vector n a` where `n` is the caller's (POLY-7): an
+omitted length is one known only at run time, and DIM-10 rules on those. It is
+a type error at the term.
+
+Each use of a value of type `Vector a` gives a length of its own, equal to
+no other, so with `dot :: Vector n a -> Vector n a -> a`, `dot v v` at `v ::
+Vector a` is refused; a signature that names the length accepts it. A call may
+take an omitted length for a variable of its signature that nothing else
+fixes, and a result that would name that length omits it: `reverse ::
+Vector n a -> Vector n a` takes a `Vector a` to a `Vector a`.
+
+Why: a run-time check here would be of the code level (DIM-3), off by default.
 
 ### DIM-6 An open Nat equation is accepted when it has a solution
 Intent: ruled 2026-10-09
@@ -225,3 +236,14 @@ lengths. A label's value is not chosen, so it is the same at each run. A
 parameter `s :: <IO> (V n)` promises one `n` for every run, so a suspension
 that chooses its length may not be passed for it. Uses are not joined in
 exclusive branches, or of a binding holding a recursive call.
+
+### DIM-11 A slice has the length its bounds give
+Intent: ruled 2026-12-28
+Tests: spec-dim-11-1, spec-dim-11-2, spec-dim-11-3, spec-dim-11-4, spec-dim-11-5, spec-dim-11-6, spec-dim-11-7, spec-dim-11-8, spec-dim-11-9, spec-dim-11-10, spec-dim-11-11, spec-dim-11-12
+Code: conforms 2026-12-28
+
+The length of a slice of a `Vector n a` is computed (COLL-3) where `n` is a
+number and each bound is absent, a literal, or a name bound to one. A slice
+with no start or stop and a step of 1 or -1 keeps `n`. Any other slice omits
+its length (DIM-4, DIM-5). A slice of any other container omits every
+leading Nat argument.

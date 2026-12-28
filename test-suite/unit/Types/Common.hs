@@ -388,7 +388,7 @@ listToGamma gs =
     , gammaAssumedConstraints = Nothing
     , gammaUnfolded = Set.empty
     , gammaPendingNumLits = []
-    , gammaPendingCtors = []
+    , gammaPendingCtors = [], gammaOmitted = Nothing, gammaSlices = []
     , gammaRigid = Nothing
     , gammaRigidNats = Set.empty
     , gammaRigidSlots = Set.empty

@@ -1,0 +1,9 @@
+module main (f)
+import root-py
+import vector-py
+
+source Py from "m.py" ("ln" as len3)
+len3 :: Vector 3 Int -> Int
+
+f :: Vector 9 Int -> Int
+f xs = len3 (.[0:2] xs)

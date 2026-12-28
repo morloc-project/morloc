@@ -1,0 +1,24 @@
+module main (field, known, each, omitted)
+import root-py
+import vector-py
+
+source Py from "m.py" ("ln" as len3, "ln" as anyLen, "pair" as pair)
+len3 :: Vector 3 Int -> Int
+anyLen :: Vector n Int -> Int
+pair :: Vector n Int -> Vector n Int -> [Int]
+
+record Reads (n :: Nat) where
+  bases :: Vector n Int
+  quals :: Vector n Int
+
+field :: Reads 3 -> Int
+field r = len3 (.bases r)
+
+known :: Vector 9 Int -> [Int]
+known xs = pair (.[-3:] xs) (.[8:2:-2] xs)
+
+each :: [Vector 4 Int] -> [Int]
+each xss = map len3 (map (.[1:]) xss)
+
+omitted :: Vector Int -> Int -> Int
+omitted xs k = anyLen (.[:k] xs)

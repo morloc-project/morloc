@@ -244,3 +244,4 @@
   elsewhere, with or without `--build-dir`, exits 0, and `./p` then fails
   "Failed to load manifest '/abs/dir//abs/dir/p-build/manifest.json'": the
   build directory is joined to the working directory though it is absolute.
+  A relative `-o` with `..` in it fails the same way.

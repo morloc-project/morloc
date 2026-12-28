@@ -155,13 +155,19 @@
   ruling: one unknown per occurrence of the type, shared by its fields
   and checked at run time (DIM-3), or none. biolib's `SeqRead` relies on
   the first.
-- [reproduced, 2026-11-28] Unsound path under DIM-5 (open): an omitted
-  dimension flows into a concrete one with no check. With `len3 ::
-  Vector 3 U8 -> Int` sourced from Python, `getNo :: BaseQual -> Int;
-  getNo r = len3 (.bases r)` compiles, and `getNo
-  '{"bases":[65],"quals":[40]}'` hands `len3` a 1-element vector. Neither
-  candidate of DIM-5 holds: it is not a type error, and no run-time check
-  is placed.
+  Unsound as it stands: `BaseQual` flows into `g :: BaseQual n -> Int`,
+  whose body may equate the lengths of the two fields.
+- [reproduced, 2026-12-28] Gap in DIM-5: an omitted argument of another kind
+  still flows into a stated one. With `want :: Table n {a = Int, b = Str} ->
+  Int`, `f :: Table -> Int; f t = want t` typechecks, and with `newtype Tag
+  (s :: Str) a = a`, so does a `Tag Int` given for a `Tag "x" Int`
+  (Typecheck/Internal.hs subtype, the StrVoidU, RecVoidU, ListVoidU and
+  SetVoidU rules).
+- [reproduced, 2026-12-28] Incomplete under DIM-5: at a type variable two
+  arguments share, their order decides. With `mk :: Int -> Vector Int`,
+  `mk k == ([1,2] :: Vector 2 Int)` is accepted and `([1,2] :: Vector 2 Int)
+  == mk k` is refused, as the variable takes the first argument's type. A list
+  literal without a signature behaves the same.
 - [read] A Nat position whose arithmetic holds a node with no expression
   form (Typecheck/Internal.hs natPositionExpr: an unknown dimension `_`, an
   unexpanded alias application) is skipped by the KIND-4 checks. For `_`
@@ -242,14 +248,6 @@
   but NEWT-9 allows `instance Packable (List a) (Buffer n a)` (manual
   buffer.loc, stdlib `Vector`). No item says whether such a `pack` is
   trusted, checked at run time, or illegal.
-- **A slice of a `Vector` takes any length.** [reproduced, 2026-10-21]
-  Violates DIM-3 on a path the compiler creates. `s3 :: Vector 3 Real ->
-  Vector 7 Real; s3 y = .[0:2] y` typechecks and prints `[1,2]`; the
-  manual's conv example then returns 7 elements typed `Vector 6`. No item
-  types a slice of `Vector n a` (COLL-3 covers `[T]`). Repro: /work/plans/model-audit-2026-10-21/repro/C/dim/sl.loc,
-  conv.loc.
-
-
 - [read, 2026-11-20] DIM-10: the typechecker joins the lengths of copies of
   a parameterless where-binding by a rule that restates the one
   Frontend/Share.hs uses to bind those copies once (Typecheck.hs

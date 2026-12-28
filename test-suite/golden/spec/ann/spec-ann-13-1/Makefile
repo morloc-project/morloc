@@ -1,9 +1,12 @@
+export MORLOC_CACHE_BASE := $(CURDIR)/cache
+
 define timed
 	./nexus $(1) x.pkt >> obs.txt 2> call.err; grep -o compute call.err >> obs.txt; cat call.err >> obs.err
 endef
 
 all:
-	rm -f *.err *.pkt obs.txt
+	rm -rf *.err *.pkt obs.txt cache
+	mkdir cache
 	morloc make -o nexus main.loc 2> build.err
 	for f in sumPy sumCpp sumR sumRust nested; do \
 	  echo "--- $$f" >> obs.txt; \
@@ -22,5 +25,5 @@ all:
 	if ./nexus stream x.pkt >> obs.txt 2>> obs.err; then echo UNEXPECTED >> obs.txt; else echo refused >> obs.txt; fi
 
 clean:
-	rm -rf nexus pools __pycache__ *.err *.pkt
+	rm -rf nexus pools __pycache__ cache *.err *.pkt
 	rm -rf *-build *build.tmp*

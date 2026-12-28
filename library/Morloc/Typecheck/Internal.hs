@@ -99,6 +99,7 @@ module Morloc.Typecheck.Internal
   , isSubtypeOfOpen
   , recheckDeferred
   , settleDeferred
+  , forgetOmitted
   , openRigidGamma
   , openVars
   , natDeferred
@@ -185,7 +186,7 @@ emptyGamma =
     , gammaSolved = Map.empty, gammaDeferred = [], gammaDeferredAt = Map.empty, gammaKindSubs = Map.empty
     , gammaEffSubs = Map.empty, gammaConstraints = [], gammaWanteds = [], gammaNestedUses = [], gammaAssumedConstraints = Nothing
     , gammaIntVals = Map.empty, gammaPendingNumLits = [], gammaPendingCtors = [], gammaPositionalReceivers = Set.empty
-    , gammaRigid = Nothing, gammaRigidNats = Set.empty, gammaRigidSlots = Set.empty, gammaRigidDomain = [], gammaLabelVars = Map.empty, gammaRecursive = Map.empty, gammaLabelArgs = Map.empty, gammaNameLabels = Map.empty, gammaGivenNames = [], gammaObserved = Set.empty, gammaPerRun = Set.empty, gammaPromised = Map.empty, gammaForced = [], gammaDefinitionLambda = Nothing, gammaScoped = Map.empty, gammaUnfolded = Set.empty
+    , gammaRigid = Nothing, gammaRigidNats = Set.empty, gammaRigidSlots = Set.empty, gammaRigidDomain = [], gammaLabelVars = Map.empty, gammaRecursive = Map.empty, gammaLabelArgs = Map.empty, gammaNameLabels = Map.empty, gammaGivenNames = [], gammaObserved = Set.empty, gammaOmitted = Nothing, gammaSlices = [], gammaPerRun = Set.empty, gammaPromised = Map.empty, gammaForced = [], gammaDefinitionLambda = Nothing, gammaScoped = Map.empty, gammaUnfolded = Set.empty
     }
 
 -- | The type constructor at the head of a type, if it has one.
@@ -855,6 +856,19 @@ subtypeError t1 t2 msg =
     "Subtype error:" <+> msg
       <> "\n  "
       <> prettyTypeU t1 <+> "<:" <+> prettyTypeU t2
+
+-- | A type a call gives, with each length that came from an omitted one
+-- omitted again. A function's arguments keep theirs: forgetting a length
+-- there would accept any.
+forgetOmitted :: Gamma -> TypeU -> TypeU
+forgetOmitted g = case gammaOmitted g of
+  Just omitted | not (Set.null omitted) -> go omitted
+  _ -> id
+  where
+    go vs t
+      | isNatExpr t = if maybe False (not . Set.disjoint vs . NS.freeNatVars) (natPositionExpr t) then NatVoidU else t
+      | FunU ts r <- t = FunU ts (go vs r)
+      | otherwise = mapTypeUChildren (go vs) t
 
 -- | Bind an effect-row tail variable to an effect set in 'gammaEffSubs'.
 -- Mirrors nat-variable solving (occurs-check, then insert). The set is
@@ -1709,14 +1723,30 @@ subtype scope (ForallU v a) b g0 = subtype scope (substitute v a) b (g0 +> v)
 -- ----------------------------------------- <:ForallR
 --  g1 |- A <: Forall a. B -| g2
 subtype scope a (ForallU v b) g = subtype scope a b (g +> VarG v) >>= cut (VarG v)
--- NatVoidU is the erased-phantom-Nat sentinel; it is wildcard-compatible
--- with any Nat expression. This mirrors the PartialOrd instance and is
--- needed for subtyping at the codegen boundary, where unweaved TypeFs
--- carry NatVoidU on positions that were erased during weaving (e.g.
--- unresolved opaque output dims). Match before the generic Nat-expression
--- branch so we short-circuit without sending NatVoidU to typeUToNatExpr.
-subtype _ NatVoidU t g | isNatExpr t = return g
+-- An omitted length (NatVoidU) takes any length. Where one is given for a
+-- stated length, inference gives it a value of its own that no equation
+-- solves (DIM-5). Outside inference types are only matched, and codegen
+-- erases lengths to NatVoidU, so there it matches any length.
 subtype _ t NatVoidU g | isNatExpr t = return g
+subtype scope NatVoidU t g
+  | isNatExpr t || isSize t = case gammaOmitted g of
+      Nothing -> return g
+      Just omitted
+        | maybe False (settled . NS.freeNatVars) (natPositionExpr t') ->
+            subtypeError NatVoidU t' "an omitted length is unknown and cannot be given where a length is stated (DIM-5); state it in the signature that omits it"
+        | otherwise ->
+            let (g1, v) = tvarname g "_@omitted"
+             in subtype scope (NatVarU v) t' g1
+                  { gammaObserved = Set.insert v (gammaObserved g1)
+                  , gammaOmitted = Just (Set.insert v omitted)
+                  }
+  where
+    t' = apply g t
+    settled vs = all (`Set.member` held) (Set.filter (\(TV v) -> not (opaquePrefix `MT.isPrefixOf` v)) vs)
+    held = maybe Set.empty (const (gammaRigidNats g)) (gammaRigid g) <> gammaObserved g
+    isSize x = case x of
+      SizeU _ -> True
+      _ -> False
 -- Nat expressions: compare via SOP normalization (handles commutativity,
 -- associativity, and cross-form equality like 2+3 ~ 5)
 subtype _ t1 t2 g
