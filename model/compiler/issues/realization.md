@@ -129,6 +129,16 @@ preference, then size).
   to `testSlicer` stops vector-r's build with the same message; vector-cpp,
   vector-py and vector-rust build. So the suite does not cover an index out of
   range.
+
+  A third witness [reproduced, 2026-12-28]: root's test suite with its extra
+  checks passed as an argument, `rootSuite extra = suite (runTests . extra)`
+  called as `rootSuite testBounded64`, stops root-cpp's and root-rust's builds
+  with the same message; root-py builds. Composing the same checks
+  in the suite's own module, `rootSuite64 = suite (runTests . testBounded64)`,
+  builds in root-cpp and root-rust. In root-r it is the reverse:
+  `rootSuite = suite runTests` stops with the message (built in r, placeable
+  in py), and `rootSuite id` builds. root's suite uses the form that builds in
+  each language.
 - **The realizer's placements are checked only against themselves.**
   [read, 2026-10-25] COST-11. No test enumerates the placements of a small
   tree to confirm the DP finds the least; no test compares the crossings
